@@ -16,7 +16,6 @@ import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
-import com.vongzh.holler.audio.dsp.VoiceEffect
 import com.vongzh.holler.ui.FloatingTalkView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -130,7 +129,7 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
         super.onCreate()
         store = PhraseStore(this)
         engine = HollerEngine.get(this)
-        speaker = PhraseSpeaker(this)
+        speaker = PhraseSpeaker.get(this)
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
 
         if (!Settings.canDrawOverlays(this)) {
@@ -139,6 +138,7 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
             return
         }
 
+        engine.ensureConfigured(store)
         startForegroundSafely()
         instance = this
         engine.registerListener(this)
@@ -314,6 +314,8 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
     // ------------------------------------------------------------------
 
     private fun startTalk() {
+        engine.ensureConfigured(store)
+        upgradeForegroundForMicIfPermitted()
         if (engine.startRecording()) {
             Log.i(TAG, "悬浮键：开始录音")
         }
@@ -342,18 +344,7 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
                 phrase.text
             }
 
-            // 优先 TTS 合成；不可用则用提示音示意
-            val pcm = if (speaker.isReady) {
-                speaker.synthesize(textToSpeak, store.speechRate, store.pitch)
-            } else {
-                ByteArray(0)
-            }
-            if (pcm.isNotEmpty() && store.voiceEffect != VoiceEffect.NATIVE) {
-                // 快捷键播报也套用当前变声效果，与按住说话保持一致
-                engine.playPcm(engine.voiceBridge.process(pcm))
-            } else if (pcm.isNotEmpty()) {
-                engine.playPcm(pcm)
-            } else {
+            if (!engine.speakText(textToSpeak, store, speaker)) {
                 engine.playHintBeep(660.0)
             }
         }
@@ -363,7 +354,7 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
         levelJob?.cancel()
         levelJob = scope.launch {
             val v = view ?: return@launch
-            while (engine.isRecording) {
+            while (engine.isRecording || engine.isPlaying) {
                 v.level = engine.peakLevel
                 delay(70)
             }
@@ -382,7 +373,12 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
                 HollerEngine.Stage.RECORDING -> 1
                 HollerEngine.Stage.PLAYING -> 2
             }
-            if (stage == HollerEngine.Stage.RECORDING) startLevelPolling() else levelJob?.cancel()
+            if (stage == HollerEngine.Stage.RECORDING || stage == HollerEngine.Stage.PLAYING) {
+                startLevelPolling()
+            } else {
+                levelJob?.cancel()
+                view?.level = 0
+            }
             applyAppearance()
         }
     }
@@ -408,12 +404,11 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
         view?.let { runCatching { wm.removeView(it) } }
         view = null
         scope.cancel()
-        speaker.shutdown()
         Log.i(TAG, "悬浮服务已停止")
         super.onDestroy()
     }
 
-    private fun startForegroundSafely() {
+    private fun buildServiceNotification(): Notification {
         createChannel()
         val pi = PendingIntent.getService(
             this, 0,
@@ -423,7 +418,7 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
             Notification.Builder(this, CHANNEL_ID) else @Suppress("DEPRECATION") Notification.Builder(this)
 
-        val n = builder
+        return builder
             .setContentTitle("Holler 悬浮喊话")
             .setContentText("悬浮按钮运行中，点按可收起通知")
             .setSmallIcon(com.vongzh.holler.R.drawable.ic_stat_holler)
@@ -431,7 +426,24 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "停止", pi).build())
             .build()
+    }
 
+    private fun upgradeForegroundForMicIfPermitted() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return
+        runCatching {
+            startForeground(
+                NOTIFY_ID,
+                buildServiceNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+        }
+    }
+
+    private fun startForegroundSafely() {
+        val n = buildServiceNotification()
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(

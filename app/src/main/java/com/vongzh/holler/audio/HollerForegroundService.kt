@@ -7,11 +7,17 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import com.vongzh.holler.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * 喊话保活与通知栏快捷控制服务。
@@ -31,6 +37,9 @@ class HollerForegroundService : Service(), HollerEngine.Listener {
         private const val NOTIFY_ID = 1001
 
         const val ACTION_UPDATE = "com.vongzh.holler.action.UPDATE_NOTIFICATION"
+        const val ACTION_PLAY_PHRASE = "com.vongzh.holler.action.FG_PLAY_PHRASE"
+        const val ACTION_START_TALK = "com.vongzh.holler.action.FG_START_TALK"
+        const val ACTION_STOP_TALK = "com.vongzh.holler.action.FG_STOP_TALK"
 
         /**
          * 当快捷语切换或设置修改时调用，即时刷新通知栏内容
@@ -51,6 +60,7 @@ class HollerForegroundService : Service(), HollerEngine.Listener {
 
     private lateinit var engine: HollerEngine
     private lateinit var store: PhraseStore
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var currentStage = HollerEngine.Stage.IDLE
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -59,26 +69,65 @@ class HollerForegroundService : Service(), HollerEngine.Listener {
         super.onCreate()
         engine = HollerEngine.get(this)
         store = PhraseStore(this)
+        engine.ensureConfigured(store)
+        scope.launch { PhraseSpeaker.get(this@HollerForegroundService).init() }
         engine.registerListener(this)
 
         createChannel()
         val notification = buildNotification()
+        startForegroundCompat(notification, includeMic = false)
+        Log.i(TAG, "喊话前台通知服务已启动")
+    }
+
+    private fun startForegroundCompat(notification: Notification, includeMic: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val hasMic = includeMic && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            val types = if (hasMic) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
             runCatching {
-                startForeground(NOTIFY_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                startForeground(NOTIFY_ID, notification, types)
             }.onFailure {
-                Log.w(TAG, "特殊类型前台启动受限，回退通用前台: ${it.message}")
-                startForeground(NOTIFY_ID, notification)
+                Log.w(TAG, "前台类型 $types 启动受限，回退基础前台: ${it.message}")
+                runCatching {
+                    startForeground(NOTIFY_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                }.onFailure {
+                    startForeground(NOTIFY_ID, notification)
+                }
             }
         } else {
             startForeground(NOTIFY_ID, notification)
         }
-        Log.i(TAG, "喊话前台通知服务已启动")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_UPDATE) {
-            refreshNotification()
+        when (intent?.action) {
+            ACTION_UPDATE -> refreshNotification()
+            ACTION_PLAY_PHRASE -> {
+                scope.launch {
+                    val items = store.items()
+                    val target = items.firstOrNull { it.id == store.launchIndex } ?: items.firstOrNull()
+                    if (target != null) {
+                        val spoken = engine.speakText(target.text, store, PhraseSpeaker.get(this@HollerForegroundService))
+                        if (!spoken) engine.playHintBeep(720.0)
+                    } else {
+                        engine.playHintBeep(720.0)
+                    }
+                }
+            }
+            ACTION_START_TALK -> {
+                engine.ensureConfigured(store)
+                startForegroundCompat(buildNotification(), includeMic = true)
+                engine.startRecording()
+            }
+            ACTION_STOP_TALK -> {
+                if (engine.isRecording) {
+                    scope.launch { engine.stopAndPlay() }
+                }
+            }
         }
         return START_STICKY
     }
@@ -159,11 +208,11 @@ class HollerForegroundService : Service(), HollerEngine.Listener {
                 builder.setContentTitle("Holler 车外喊话 · 待命")
                 builder.setContentText("快捷语: $currentPhrase")
 
-                // Action 1: 播报当前快捷语
-                val playIntent = Intent(HollerCommandReceiver.ACTION_PLAY_PHRASE).apply {
-                    setPackage(packageName)
+                // Action 1: 播报当前快捷语（直发内部 Service，不依赖外部广播开关）
+                val playIntent = Intent(this, HollerForegroundService::class.java).apply {
+                    action = ACTION_PLAY_PHRASE
                 }
-                val playPending = PendingIntent.getBroadcast(
+                val playPending = PendingIntent.getService(
                     this,
                     101,
                     playIntent,
@@ -180,10 +229,10 @@ class HollerForegroundService : Service(), HollerEngine.Listener {
                 }
 
                 // Action 2: 开始录音喊话
-                val recordIntent = Intent(HollerCommandReceiver.ACTION_START).apply {
-                    setPackage(packageName)
+                val recordIntent = Intent(this, HollerForegroundService::class.java).apply {
+                    action = ACTION_START_TALK
                 }
-                val recordPending = PendingIntent.getBroadcast(
+                val recordPending = PendingIntent.getService(
                     this,
                     102,
                     recordIntent,
@@ -205,10 +254,10 @@ class HollerForegroundService : Service(), HollerEngine.Listener {
                 builder.setContentText("请对麦克风说话，点击下方按钮完成并发送")
 
                 // Action: 停止并发送
-                val stopIntent = Intent(HollerCommandReceiver.ACTION_STOP).apply {
-                    setPackage(packageName)
+                val stopIntent = Intent(this, HollerForegroundService::class.java).apply {
+                    action = ACTION_STOP_TALK
                 }
-                val stopPending = PendingIntent.getBroadcast(
+                val stopPending = PendingIntent.getService(
                     this,
                     103,
                     stopIntent,
@@ -236,6 +285,7 @@ class HollerForegroundService : Service(), HollerEngine.Listener {
 
     override fun onDestroy() {
         engine.unregisterListener(this)
+        scope.cancel()
         super.onDestroy()
         Log.i(TAG, "喊话前台通知服务已退出")
     }

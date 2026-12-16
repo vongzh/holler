@@ -2,13 +2,19 @@ package com.vongzh.holler.audio
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import com.vongzh.holler.audio.dsp.VoiceEffect
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import java.util.Locale
 
 /**
@@ -27,13 +33,18 @@ class PhraseStore(private val context: Context) {
 
     companion object {
         private const val TAG = "Holler/Phrase"
-        private const val PREF = "holler_phrases"
+        const val PREF = "holler_phrases"
         private const val KEY_ITEMS = "tts_items"
         private const val KEY_RATE = "tts_speech_rate"
         private const val KEY_PITCH = "tts_pitch"
         private const val KEY_LAUNCH_INDEX = "launch_tts_index"
         private const val KEY_REPEAT_COUNT = "tts_repeat_count"
         private const val KEY_CHIME_ENABLED = "tts_chime_enabled"
+        const val KEY_THEME_MODE = "theme_mode"
+        const val KEY_LOGCAT_KEYWORD = "logcat_keyword"
+        const val KEY_LOGCAT_COOLDOWN = "logcat_cooldown_sec"
+        const val KEY_ALLOW_EXT_BROADCAST = "allow_external_broadcast"
+        const val KEY_ALLOW_EXT_TEXT_BROADCAST = "allow_external_text_broadcast"
         private const val SEP = "\u0001"
 
         /**
@@ -69,15 +80,11 @@ class PhraseStore(private val context: Context) {
             Log.i(TAG, "首次使用，写入 ${seeded.size} 条预置语料")
             return seeded.toMutableList()
         }
-        return raw.split("\n").mapNotNull { line ->
-            val p = line.split(SEP)
-            if (p.size == 2) runCatching { Item(p[0].toLong(), p[1]) }.getOrNull() else null
-        }.toMutableList()
+        return PhraseCodec.decode(raw, SEP).toMutableList()
     }
 
     fun save(list: List<Item>) {
-        val text = list.joinToString("\n") { "${it.id}$SEP${it.text}" }
-        prefs.edit().putString(KEY_ITEMS, text).apply()
+        prefs.edit().putString(KEY_ITEMS, PhraseCodec.encode(list, SEP)).apply()
     }
 
     fun add(text: String): Item? {
@@ -106,7 +113,10 @@ class PhraseStore(private val context: Context) {
     fun remove(id: Long): Boolean {
         val list = items()
         val removed = list.removeAll { it.id == id }
-        if (removed) save(list)
+        if (removed) {
+            if (launchIndex == id) launchIndex = -1L
+            save(list)
+        }
         return removed
     }
 
@@ -256,8 +266,18 @@ class PhraseStore(private val context: Context) {
 
     /** 日志触发冷却秒数（对齐 Hey! 的固定 8s，这里做成可调）。 */
     var logcatCooldownSec: Int
-        get() = prefs.getInt("logcat_cooldown_sec", 8)
-        set(v) = prefs.edit().putInt("logcat_cooldown_sec", v.coerceIn(3, 60)).apply()
+        get() = prefs.getInt(KEY_LOGCAT_COOLDOWN, 8)
+        set(v) = prefs.edit().putInt(KEY_LOGCAT_COOLDOWN, v.coerceIn(3, 60)).apply()
+
+    /** 是否允许外部广播触发喊话与快捷语播报（默认关闭，防第三方应用恶意触发） */
+    var allowExternalBroadcast: Boolean
+        get() = prefs.getBoolean(KEY_ALLOW_EXT_BROADCAST, false)
+        set(v) = prefs.edit().putBoolean(KEY_ALLOW_EXT_BROADCAST, v).apply()
+
+    /** 是否允许外部广播携带任意 EXTRA_TEXT 文本直接 TTS 播报（默认关闭，需同时开启外部广播） */
+    var allowExternalTextBroadcast: Boolean
+        get() = prefs.getBoolean(KEY_ALLOW_EXT_TEXT_BROADCAST, false)
+        set(v) = prefs.edit().putBoolean(KEY_ALLOW_EXT_TEXT_BROADCAST, v).apply()
 
     /** 开机/系统启动后自动保活服务（默认开启，免去手动启动 App） */
     var bootAutoStart: Boolean
@@ -277,117 +297,255 @@ class PhraseStore(private val context: Context) {
      * 主题模式：0=跟随系统，1=浅色模式，2=深色模式
      */
     var themeMode: Int
-        get() = prefs.getInt("theme_mode", 0)
-        set(v) = prefs.edit().putInt("theme_mode", v.coerceIn(0, 2)).apply()
+        get() = prefs.getInt(KEY_THEME_MODE, 0)
+        set(v) = prefs.edit().putInt(KEY_THEME_MODE, v.coerceIn(0, 2)).apply()
+}
+
+/** 快捷语编码/解码，转义换行与分隔符以保证多行文本持久化无损。 */
+internal object PhraseCodec {
+    fun encode(items: List<PhraseStore.Item>, sep: String = "\u0001"): String =
+        items.joinToString("\n") { "${it.id}$sep${escape(it.text)}" }
+
+    fun decode(raw: String, sep: String = "\u0001"): List<PhraseStore.Item> {
+        if (raw.isBlank()) return emptyList()
+        return raw.split("\n").mapNotNull { line ->
+            val p = line.split(sep, limit = 2)
+            if (p.size == 2) {
+                runCatching { PhraseStore.Item(p[0].toLong(), unescape(p[1])) }.getOrNull()
+            } else null
+        }
+    }
+
+    private fun escape(s: String): String =
+        s.replace("\\", "\\\\")
+            .replace("\r", "\\r")
+            .replace("\n", "\\n")
+            .replace("\u0001", "\\1")
+
+    private fun unescape(s: String): String {
+        val sb = StringBuilder(s.length)
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            if (c == '\\' && i + 1 < s.length) {
+                when (s[i + 1]) {
+                    '\\' -> sb.append('\\')
+                    'n' -> sb.append('\n')
+                    'r' -> sb.append('\r')
+                    '1' -> sb.append('\u0001')
+                    else -> {
+                        sb.append('\\')
+                        sb.append(s[i + 1])
+                    }
+                }
+                i += 2
+            } else {
+                sb.append(c)
+                i += 1
+            }
+        }
+        return sb.toString()
+    }
 }
 
 /**
- * 文字转语音播放器（对齐 Hey! 的 TTS 能力）。
+ * 文字转语音播放器（线程安全进程级单例）。
  *
  * 实现要点：
  *   1. 用系统 TextToSpeech 合成，再由 HollerEngine 定向播到车外喇叭；
  *      这里采用「TTS → AudioTrack」的方式而非 TTS 直出，
  *      原因：TTS 直出走系统默认路由（车内），无法定向车外。
  *   2. 合成音调/语速可调（对齐 Hey! 的 tts_pitch / tts_speech_rate）。
+ *   3. 使用 [synthMutex] 串行化合成并校验 utteranceId，避免并发覆写监听。
  *
  * 工作流：
  *   TextToSpeech.synthesizeToFile() → 得到 wav → 解码 PCM → engine.playPcm()
  */
-class PhraseSpeaker(private val context: Context) {
+class PhraseSpeaker private constructor(context: Context) {
 
     companion object {
         private const val TAG = "Holler/Speaker"
-    }
 
-    private var tts: TextToSpeech? = null
-    private var ready = false
+        @Volatile
+        private var instance: PhraseSpeaker? = null
 
-    /** 初始化 TTS 引擎。回调在主线程；ready=true 后才能 speak。 */
-    fun init(onReady: (Boolean) -> Unit = {}) {
-        if (tts != null) {
-            onReady(ready)
-            return
-        }
-        tts = TextToSpeech(context.applicationContext) { status ->
-            ready = status == TextToSpeech.SUCCESS
-            if (ready) {
-                val res = tts?.setLanguage(Locale.CHINESE)
-                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    tts?.setLanguage(Locale.getDefault())
-                }
-                val currentLocale = runCatching { tts?.voice?.locale }.getOrNull() ?: Locale.getDefault()
-                Log.i(TAG, "TTS 引擎就绪, locale=$currentLocale")
-            } else {
-                Log.e(TAG, "TTS 初始化失败, status=$status")
+        fun get(context: Context): PhraseSpeaker =
+            instance ?: synchronized(this) {
+                instance ?: PhraseSpeaker(context.applicationContext).also { instance = it }
             }
-            onReady(ready)
+    }
+
+    private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val synthMutex = Mutex()
+    private val initLock = Any()
+    private val initWaiters = mutableListOf<CompletableDeferred<Boolean>>()
+
+    @Volatile
+    private var tts: TextToSpeech? = null
+    @Volatile
+    private var ready = false
+    @Volatile
+    private var initializing = false
+
+    /** 初始化 TTS 引擎；失败后允许重试，支持任意线程调用。 */
+    fun init(onReady: (Boolean) -> Unit = {}) {
+        val deferred = CompletableDeferred<Boolean>()
+        var shouldStart = false
+        synchronized(initLock) {
+            if (ready && tts != null) {
+                onReady(true)
+                return
+            }
+            initWaiters.add(deferred)
+            if (!initializing) {
+                initializing = true
+                shouldStart = true
+            }
+        }
+        deferred.invokeOnCompletion {
+            val ok = runCatching { deferred.getCompleted() }.getOrDefault(false)
+            onReady(ok)
+        }
+        if (shouldStart) {
+            val createTts = Runnable {
+                runCatching {
+                    val instanceTts = TextToSpeech(appContext) { status ->
+                        val ok = status == TextToSpeech.SUCCESS
+                        if (ok) {
+                            val current = tts
+                            val res = current?.setLanguage(Locale.CHINESE)
+                            if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                                current?.setLanguage(Locale.getDefault())
+                            }
+                            val currentLocale = runCatching { current?.voice?.locale }.getOrNull() ?: Locale.getDefault()
+                            ready = true
+                            Log.i(TAG, "TTS 引擎就绪, locale=$currentLocale")
+                        } else {
+                            ready = false
+                            runCatching { tts?.shutdown() }
+                            tts = null
+                            Log.e(TAG, "TTS 初始化失败, status=$status")
+                        }
+                        finishInitWaiters(ok)
+                    }
+                    tts = instanceTts
+                }.onFailure {
+                    Log.e(TAG, "创建 TextToSpeech 失败: ${it.message}")
+                    ready = false
+                    tts = null
+                    finishInitWaiters(false)
+                }
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) createTts.run()
+            else mainHandler.post(createTts)
         }
     }
 
-    val isReady: Boolean get() = ready
+    private fun finishInitWaiters(ok: Boolean) {
+        val waiters: List<CompletableDeferred<Boolean>>
+        synchronized(initLock) {
+            initializing = false
+            waiters = initWaiters.toList()
+            initWaiters.clear()
+        }
+        waiters.forEach { it.complete(ok) }
+    }
+
+    /** 挂起等待 TTS 就绪，用于后台服务/广播冷启动。 */
+    suspend fun awaitInit(timeoutMs: Long = 3500L): Boolean {
+        if (ready && tts != null) return true
+        val deferred = CompletableDeferred<Boolean>()
+        init { deferred.complete(it) }
+        return withTimeoutOrNull(timeoutMs) { deferred.await() } ?: (ready && tts != null)
+    }
+
+    val isReady: Boolean get() = ready && tts != null
 
     /**
      * 把文本合成为 16kHz 单声道 PCM。
-     * 优先走 synthesizeToFile（可控采样率），失败则回退到「不发声」。
+     * 通过互斥锁串行执行，避免多触发源互相覆写 UtteranceProgressListener。
      */
     suspend fun synthesize(text: String, rate: Float, pitch: Float): ByteArray =
-        withContext(Dispatchers.IO) {
-            val engine = tts ?: return@withContext ByteArray(0)
-            if (!ready) return@withContext ByteArray(0)
+        synthMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val engine = tts ?: return@withContext ByteArray(0)
+                if (!ready) return@withContext ByteArray(0)
 
-            engine.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
-            engine.setPitch(pitch.coerceIn(0.5f, 2.0f))
+                engine.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
+                engine.setPitch(pitch.coerceIn(0.5f, 2.0f))
 
-            val done = CompletableDeferred<ByteArray>()
-            val file = java.io.File(context.cacheDir, "tts_${System.currentTimeMillis()}.wav")
+                val done = CompletableDeferred<ByteArray>()
+                val targetId = "holler_${System.nanoTime()}"
+                val file = File(appContext.cacheDir, "$targetId.wav")
 
-            Log.i(TAG, "开始合成文本: $text, rate=$rate, pitch=$pitch")
-            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    Log.i(TAG, "TTS 合成开始: $utteranceId")
+                Log.i(TAG, "开始合成文本: $text, rate=$rate, pitch=$pitch")
+                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        if (utteranceId == targetId) {
+                            Log.i(TAG, "TTS 合成开始: $utteranceId")
+                        }
+                    }
+
+                    @Suppress("OVERRIDE_DEPRECATION")
+                    override fun onError(utteranceId: String?) {
+                        if (utteranceId != null && utteranceId != targetId) return
+                        Log.e(TAG, "TTS 合成错误: $utteranceId")
+                        runCatching { file.delete() }
+                        done.complete(ByteArray(0))
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        if (utteranceId != null && utteranceId != targetId) return
+                        Log.e(TAG, "TTS 合成错误: $utteranceId, code=$errorCode")
+                        runCatching { file.delete() }
+                        done.complete(ByteArray(0))
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        if (utteranceId != targetId) return
+                        val fileSize = file.length()
+                        Log.i(TAG, "TTS 合成完成: $utteranceId, 文件大小=${fileSize}B")
+                        val pcm = runCatching { WavReader.readPcm16(file) }
+                            .onFailure { Log.e(TAG, "WAV 解析失败: ${it.message}") }
+                            .getOrDefault(ByteArray(0))
+                        Log.i(TAG, "PCM 提取完成: ${pcm.size} 字节")
+                        runCatching { file.delete() }
+                        done.complete(pcm)
+                    }
+                })
+
+                try {
+                    val params = android.os.Bundle()
+                    val r = engine.synthesizeToFile(text, params, file, targetId)
+                    if (r != TextToSpeech.SUCCESS) {
+                        Log.e(TAG, "synthesizeToFile 调用失败: $r")
+                        runCatching { file.delete() }
+                        return@withContext ByteArray(0)
+                    }
+
+                    withTimeoutOrNull(6000) { done.await() } ?: run {
+                        Log.w(TAG, "TTS 合成超时")
+                        runCatching { file.delete() }
+                        ByteArray(0)
+                    }
+                } finally {
+                    engine.setOnUtteranceProgressListener(null)
                 }
-                // UtteranceProgressListener.onError(String) 在 API 21 起被
-                // onError(String, int) 取代，但它仍是抽象方法，必须实现
-                @Suppress("OVERRIDE_DEPRECATION")
-                override fun onError(utteranceId: String?) {
-                    Log.e(TAG, "TTS 合成错误: $utteranceId")
-                    done.complete(ByteArray(0))
-                }
-
-                override fun onDone(utteranceId: String?) {
-                    val fileSize = file.length()
-                    Log.i(TAG, "TTS 合成完成: $utteranceId, 文件大小=${fileSize}B")
-                    val pcm = runCatching { WavReader.readPcm16(file) }
-                        .onFailure { Log.e(TAG, "WAV 解析失败: ${it.message}") }
-                        .getOrDefault(ByteArray(0))
-                    Log.i(TAG, "PCM 提取完成: ${pcm.size} 字节")
-                    runCatching { file.delete() }
-                    done.complete(pcm)
-                }
-            })
-
-            // synthesizeToFile 需要 API 21+；参数用 Bundle 传（API 21+ 签名）
-            val params = android.os.Bundle()
-            val r = engine.synthesizeToFile(text, params, file, "holler_${System.nanoTime()}")
-            if (r != TextToSpeech.SUCCESS) {
-                Log.e(TAG, "synthesizeToFile 调用失败: $r")
-                runCatching { file.delete() }
-                return@withContext ByteArray(0)
-            }
-
-            // 超时保护：TTS 卡住不能拖垮喊话
-            kotlinx.coroutines.withTimeoutOrNull(6000) { done.await() } ?: run {
-                Log.w(TAG, "TTS 合成超时")
-                runCatching { file.delete() }
-                ByteArray(0)
             }
         }
 
     fun shutdown() {
+        synchronized(initLock) {
+            ready = false
+            initializing = false
+            val waiters = initWaiters.toList()
+            initWaiters.clear()
+            waiters.forEach { it.complete(false) }
+        }
         runCatching { tts?.stop() }
         runCatching { tts?.shutdown() }
         tts = null
-        ready = false
     }
 }
 

@@ -116,9 +116,11 @@ fun CountdownRing(
         }
 
         if (active && showText) {
+            val remaining = kotlin.math.ceil((maxSeconds - elapsedSeconds).toDouble())
+                .toInt().coerceIn(0, maxSeconds)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    "${(maxSeconds - elapsedSeconds).coerceAtLeast(0f).toInt() + 1}",
+                    "$remaining",
                     color = ringColor,
                     fontSize = HollerType.Body,
                     fontWeight = FontWeight.Bold,

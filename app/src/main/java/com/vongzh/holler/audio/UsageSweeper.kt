@@ -3,7 +3,6 @@ package com.vongzh.holler.audio
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioTrack
 import android.util.Log
 import com.vongzh.holler.audio.dsp.DspChain
@@ -57,12 +56,11 @@ object UsageSweeper {
      * @return 每个 usage 的结果列表
      */
     suspend fun sweep(
-        context: Context,
+        @Suppress("UNUSED_PARAMETER") context: Context,
         onProgress: (index: Int, total: Int, result: Result) -> Unit = { _, _, _ -> },
     ): List<Result> = withContext(Dispatchers.IO) {
         val list = AudioRouteResolver.CANDIDATE_USAGES
         val out = mutableListOf<Result>()
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
         list.forEachIndexed { idx, (usage, name) ->
             if (!isActive) return@withContext out
@@ -130,12 +128,26 @@ object UsageSweeper {
                 if (w < 0) break
                 off += w
             }
-            // 等一小会让路由稳定
-            Thread.sleep(120)
-            val routed = runCatching {
-                val d = track.routedDevice
-                if (d != null) "${d.id}/${AudioRouteResolver.typeName(d.type)}/${d.productName}" else "-"
-            }.getOrDefault("-")
+            // 等待完整播放完毕后再停轨（同时尽早采集稳定的 routedDevice）
+            val totalFrames = pcm.size / 2
+            val startMs = System.currentTimeMillis()
+            var routed = "-"
+            while (System.currentTimeMillis() - startMs < TONE_MS + 400L) {
+                if (routed == "-" && System.currentTimeMillis() - startMs >= 120L) {
+                    routed = runCatching {
+                        val d = track.routedDevice
+                        if (d != null) "${d.id}/${AudioRouteResolver.typeName(d.type)}/${d.productName}" else "-"
+                    }.getOrDefault("-")
+                }
+                if (track.playbackHeadPosition >= totalFrames) break
+                Thread.sleep(30)
+            }
+            if (routed == "-") {
+                routed = runCatching {
+                    val d = track.routedDevice
+                    if (d != null) "${d.id}/${AudioRouteResolver.typeName(d.type)}/${d.productName}" else "-"
+                }.getOrDefault("-")
+            }
 
             runCatching { track.stop() }
             Result(usage, name, true, true, routed)

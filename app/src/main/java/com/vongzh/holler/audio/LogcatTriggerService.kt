@@ -4,7 +4,9 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -94,13 +96,30 @@ class LogcatTriggerService : Service() {
     private lateinit var store: PhraseStore
     private lateinit var engine: HollerEngine
     private lateinit var speaker: PhraseSpeaker
+    private lateinit var prefs: SharedPreferences
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var watchJob: Job? = null
     private var process: Process? = null
 
     @Volatile
+    private var cachedKeyword: String = ""
+
+    @Volatile
+    private var cachedCooldownMs: Long = DEFAULT_COOLDOWN_MS
+
+    @Volatile
     private var lastTriggerAt = 0L
+
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == PhraseStore.KEY_LOGCAT_KEYWORD || key == PhraseStore.KEY_LOGCAT_COOLDOWN) {
+            cachedKeyword = store.logcatKeyword
+            cachedCooldownMs = (store.logcatCooldownSec * 1000L).coerceAtLeast(DEFAULT_COOLDOWN_MS / 2)
+            if (key == PhraseStore.KEY_LOGCAT_KEYWORD) {
+                updateNotification()
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -108,11 +127,17 @@ class LogcatTriggerService : Service() {
         super.onCreate()
         store = PhraseStore(this)
         engine = HollerEngine.get(this)
-        speaker = PhraseSpeaker(this)
+        speaker = PhraseSpeaker.get(this)
+        prefs = applicationContext.getSharedPreferences(PhraseStore.PREF, Context.MODE_PRIVATE)
+        cachedKeyword = store.logcatKeyword
+        cachedCooldownMs = (store.logcatCooldownSec * 1000L).coerceAtLeast(DEFAULT_COOLDOWN_MS / 2)
+        prefs.registerOnSharedPreferenceChangeListener(prefListener)
+
+        engine.ensureConfigured(store)
         startForegroundSafely()
         startWatch()
         running = true
-        Log.i(TAG, "日志关键词触发监听中（关键词=${store.logcatKeyword}）")
+        Log.i(TAG, "日志关键词触发监听中（关键词=$cachedKeyword）")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -125,13 +150,7 @@ class LogcatTriggerService : Service() {
         watchJob?.cancel()
         watchJob = scope.launch {
             // TTS 引擎初始化需要时间，这里后台等待就绪（不阻塞日志监听）
-            speaker.init()
-            var waited = 0
-            while (!speaker.isReady && waited < 5000) {
-                kotlinx.coroutines.delay(100)
-                waited += 100
-            }
-            if (speaker.isReady) {
+            if (speaker.awaitInit(5000L)) {
                 Log.i(TAG, "TTS 就绪，命中关键词可播报文本")
             } else {
                 Log.w(TAG, "TTS 未就绪，命中关键词退化为提示音")
@@ -143,19 +162,25 @@ class LogcatTriggerService : Service() {
                     grantCommand(packageName))
             }
 
-            // 有权限读全系统日志；无权限则只读本应用（仍能配合自身业务日志）
+            // -T 1 仅监听启动后的新日志，避免把启动前历史日志当成当前触发事件
             val cmd = if (allowed) {
-                arrayOf("logcat", "-v", "brief", "*:I", "*:W", "*:E")
+                arrayOf("logcat", "-v", "brief", "-T", "1", "*:I", "*:W", "*:E")
             } else {
-                arrayOf("logcat", "-v", "brief", "-s", "Holler:*")
+                arrayOf("logcat", "-v", "brief", "-T", "1", "-s", "Holler:*")
             }
 
             try {
                 val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
                 process = p
+                var skippedBanner = false
                 BufferedReader(InputStreamReader(p.inputStream)).use { reader ->
                     while (isActive) {
                         val line = reader.readLine() ?: break
+                        // -T 1 会先吐出一条历史末尾行或分割线，跳过首条历史样本后再实时触发
+                        if (!skippedBanner) {
+                            skippedBanner = true
+                            continue
+                        }
                         onLogLine(line)
                     }
                 }
@@ -169,20 +194,21 @@ class LogcatTriggerService : Service() {
     }
 
     private fun onLogLine(line: String) {
-        val kw = store.logcatKeyword
+        // 屏蔽自身触发日志与 TTS 合成日志，防止关键词自激循环
+        if (line.contains(TAG) || line.contains("Holler/Speaker")) return
+        val kw = cachedKeyword
         if (kw.isBlank()) return
         if (!line.contains(kw, ignoreCase = true)) return
 
         // 冷却时间可配置（对齐 Hey! 的 8s 默认值）
-        val cooldown = (store.logcatCooldownSec * 1000L).coerceAtLeast(DEFAULT_COOLDOWN_MS / 2)
         val now = System.currentTimeMillis()
-        if (now - lastTriggerAt < cooldown) {
-            Log.d(TAG, "命中但处于冷却期（${store.logcatCooldownSec}s），忽略")
+        if (now - lastTriggerAt < cachedCooldownMs) {
+            Log.d(TAG, "命中但处于冷却期，忽略")
             return
         }
         lastTriggerAt = now
 
-        Log.i(TAG, "命中关键词「$kw」: $line")
+        Log.i(TAG, "命中关键词，准备触发播报: ${line.take(120)}")
         speakTriggered()
     }
 
@@ -194,22 +220,22 @@ class LogcatTriggerService : Service() {
     private fun speakTriggered() {
         val items = store.items()
         if (items.isEmpty()) {
-            scope.launch { engine.playHintBeep(760.0) }
+            scope.launch {
+                engine.ensureConfigured(store)
+                engine.playHintBeep(760.0)
+            }
             return
         }
         val target = items.firstOrNull { it.id == store.launchIndex } ?: items.first()
 
         // 用服务自身的 scope：onDestroy 时统一取消，不会泄漏
         scope.launch {
-            if (speaker.isReady) {
-                val pcm = speaker.synthesize(target.text, store.speechRate, store.pitch)
-                if (pcm.isNotEmpty()) {
-                    engine.playPcm(engine.voiceBridge.process(pcm))
-                    Log.i(TAG, "已播报: ${target.text}")
-                    return@launch
-                }
+            val spoken = engine.speakText(target.text, store, speaker)
+            if (spoken) {
+                Log.i(TAG, "已播报触发语")
+            } else {
+                engine.playHintBeep(760.0)
             }
-            engine.playHintBeep(760.0)
         }
     }
 
@@ -219,26 +245,34 @@ class LogcatTriggerService : Service() {
 
     override fun onDestroy() {
         running = false
+        runCatching { prefs.unregisterOnSharedPreferenceChangeListener(prefListener) }
         watchJob?.cancel()
         runCatching { process?.destroy() }
         process = null
         scope.cancel()
-        speaker.shutdown()
         Log.i(TAG, "日志触发服务已停止")
         super.onDestroy()
     }
 
-    private fun startForegroundSafely() {
-        createChannel()
+    private fun buildNotification(): Notification {
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
             Notification.Builder(this, CHANNEL_ID) else @Suppress("DEPRECATION") Notification.Builder(this)
-
-        val n: Notification = builder
+        return builder
             .setContentTitle("Holler 日志触发")
-            .setContentText("监听「${store.logcatKeyword}」以自动喊话")
+            .setContentText("监听「$cachedKeyword」以自动喊话")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .build()
+    }
+
+    private fun updateNotification() {
+        val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        nm.notify(NOTIFY_ID, buildNotification())
+    }
+
+    private fun startForegroundSafely() {
+        createChannel()
+        val n = buildNotification()
 
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

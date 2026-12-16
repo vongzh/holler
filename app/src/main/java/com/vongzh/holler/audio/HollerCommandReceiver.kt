@@ -3,12 +3,16 @@ package com.vongzh.holler.audio
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import com.vongzh.holler.ui.FloatingTalkView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 外部命令接收器。
@@ -43,15 +47,23 @@ class HollerCommandReceiver : BroadcastReceiver() {
         const val ACTION_SET_THEME_MODE = "com.vongzh.holler.action.SET_THEME_MODE"
         const val ACTION_SET_DOCK_STYLE = "com.vongzh.holler.action.SET_DOCK_STYLE"
 
-        /** 携带文本时直接 TTS 播放该文本（可扩展能力） */
+        /** 携带文本时直接 TTS 播放该文本（可扩展能力，需在设置中显式允许） */
         const val EXTRA_TEXT = "text"
+        private const val MAX_EXTERNAL_TEXT_LEN = 200
+        private const val BROADCAST_TIMEOUT_MS = 8500L
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
-        Log.i(TAG, "收到命令: $action")
+        val store = PhraseStore(context)
+        if (!store.allowExternalBroadcast) {
+            Log.w(TAG, "已拒绝外部广播（需在设置开启「允许外部广播触发」）: $action")
+            return
+        }
+        Log.i(TAG, "收到外部命令: $action")
 
         val engine = HollerEngine.get(context)
+        engine.ensureConfigured(store)
 
         when (action) {
             ACTION_START -> {
@@ -62,11 +74,11 @@ class HollerCommandReceiver : BroadcastReceiver() {
 
             ACTION_STOP -> {
                 if (engine.isRecording) {
-                    // 广播接收器生命周期极短（约 10s），必须用 goAsync 保活
+                    // 广播接收器生命周期极短（约 10s），必须用 goAsync 保活并限制超时防 ANR
                     val pending = goAsync()
                     CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
                         try {
-                            engine.stopAndPlay()
+                            withTimeoutOrNull(BROADCAST_TIMEOUT_MS) { engine.stopAndPlay() }
                         } finally {
                             pending.finish()
                         }
@@ -79,7 +91,7 @@ class HollerCommandReceiver : BroadcastReceiver() {
                     val pending = goAsync()
                     CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
                         try {
-                            engine.stopAndPlay()
+                            withTimeoutOrNull(BROADCAST_TIMEOUT_MS) { engine.stopAndPlay() }
                         } finally {
                             pending.finish()
                         }
@@ -90,34 +102,21 @@ class HollerCommandReceiver : BroadcastReceiver() {
             }
 
             ACTION_PLAY_PHRASE -> {
-                val store = PhraseStore(context)
                 val items = store.items()
                 val target = items.firstOrNull { it.id == store.launchIndex } ?: items.firstOrNull()
-                if (target != null) {
-                    val pending = goAsync()
-                    CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
-                        try {
-                            val speaker = PhraseSpeaker(context)
-                            speaker.init()
-                            var waited = 0
-                            while (!speaker.isReady && waited < 3000) {
-                                kotlinx.coroutines.delay(100)
-                                waited += 100
-                            }
-                            val pcm = speaker.synthesize(target.text, store.speechRate, store.pitch)
-                            if (pcm.isNotEmpty()) {
-                                engine.playPcm(engine.voiceBridge.process(pcm))
+                val pending = goAsync()
+                CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+                    try {
+                        withTimeoutOrNull(BROADCAST_TIMEOUT_MS) {
+                            if (target != null) {
+                                val spoken = engine.speakText(target.text, store, PhraseSpeaker.get(context))
+                                if (!spoken) engine.playHintBeep(720.0)
                             } else {
                                 engine.playHintBeep(720.0)
                             }
-                            speaker.shutdown()
-                        } finally {
-                            pending.finish()
                         }
-                    }
-                } else {
-                    CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
-                        engine.playHintBeep(720.0)
+                    } finally {
+                        pending.finish()
                     }
                 }
             }
@@ -139,12 +138,18 @@ class HollerCommandReceiver : BroadcastReceiver() {
             }
 
             ACTION_SET_THEME_MODE -> {
-                val mode = intent.getIntExtra("mode", 0)
-                val store = PhraseStore(context)
+                val mode = intent.getIntExtra("mode", 0).coerceIn(0, 2)
                 store.themeMode = mode
+                val isSystemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                    Configuration.UI_MODE_NIGHT_YES
+                val dark = when (mode) {
+                    1 -> false
+                    2 -> true
+                    else -> isSystemDark
+                }
                 FloatingTalkService.instance?.let { svc ->
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        svc.view?.isDarkTheme = (mode == 2)
+                    Handler(Looper.getMainLooper()).post {
+                        svc.view?.isDarkTheme = dark
                         svc.view?.invalidate()
                     }
                 }
@@ -152,9 +157,11 @@ class HollerCommandReceiver : BroadcastReceiver() {
 
             ACTION_SET_DOCK_STYLE -> {
                 val styleStr = intent.getStringExtra("style") ?: "PEBBLE"
-                val style: FloatingTalkView.DockStyle = runCatching { FloatingTalkView.DockStyle.valueOf(styleStr) }.getOrDefault(FloatingTalkView.DockStyle.PEBBLE)
+                val style: FloatingTalkView.DockStyle = runCatching {
+                    FloatingTalkView.DockStyle.valueOf(styleStr)
+                }.getOrDefault(FloatingTalkView.DockStyle.PEBBLE)
                 FloatingTalkService.instance?.let { svc ->
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    Handler(Looper.getMainLooper()).post {
                         svc.view?.dockStyle = style
                         if (svc.view?.mode != FloatingTalkView.Mode.EXPANDED) {
                             svc.view?.collapseToDock()
@@ -166,28 +173,20 @@ class HollerCommandReceiver : BroadcastReceiver() {
             }
 
             else -> {
-                // 支持直接携带文本朗读
-                val text = intent.getStringExtra(EXTRA_TEXT)
+                if (!store.allowExternalTextBroadcast) {
+                    Log.w(TAG, "已拒绝任意文本外部广播（需在设置开启「允许外部任意文本播报」）: $action")
+                    return
+                }
+                // 支持直接携带文本朗读（严格限长并用全局 TTS 单例）
+                val text = intent.getStringExtra(EXTRA_TEXT)?.trim()?.take(MAX_EXTERNAL_TEXT_LEN)
                 if (!text.isNullOrBlank()) {
                     val pending = goAsync()
                     CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
                         try {
-                            // 复用引擎单例的变声桥，与手动喊话听觉一致
-                            val speaker = PhraseSpeaker(context)
-                            speaker.init()
-                            // 等待 TTS 就绪（最多 3 秒）
-                            var waited = 0
-                            while (!speaker.isReady && waited < 3000) {
-                                kotlinx.coroutines.delay(100)
-                                waited += 100
+                            withTimeoutOrNull(BROADCAST_TIMEOUT_MS) {
+                                val spoken = engine.speakText(text, store, PhraseSpeaker.get(context))
+                                if (!spoken) engine.playHintBeep(720.0)
                             }
-                            val pcm = speaker.synthesize(text, 1.0f, 1.0f)
-                            if (pcm.isNotEmpty()) {
-                                engine.playPcm(engine.voiceBridge.process(pcm))
-                            } else {
-                                engine.playHintBeep(720.0)
-                            }
-                            speaker.shutdown()
                         } finally {
                             pending.finish()
                         }

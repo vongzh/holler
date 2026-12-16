@@ -236,17 +236,25 @@ object AudioRouteResolver {
      * 注意：正则里含双引号，因此**不用** Kotlin 原始字符串（`"""`），
      * 改用普通字符串 + 转义，避免 `"""` 被内容里的 `"` 提前闭合。
      */
-    private fun parseConfigXml(xml: String): Map<String, List<String>> {
+    internal fun parseConfigXml(xml: String): Map<String, List<String>> {
         val out = mutableMapOf<String, List<String>>()
-        val deviceRegex = Regex(
-            "<device\\s+[^>]*name\\s*=\\s*\"([^\"]+)\"[^>]*>(.*?)</device>",
-            RegexOption.DOT_MATCHES_ALL
+        val blockRegex = Regex(
+            "<device\\b([^>]*?)(?:/>|>(.*?)</device>)",
+            setOf(RegexOption.DOT_MATCHES_ALL)
         )
-        val contextRegex = Regex("<context\\s+[^>]*name\\s*=\\s*\"([^\"]+)\"")
-        for (m in deviceRegex.findAll(xml)) {
-            val deviceName = m.groupValues[1]
-            val contexts = contextRegex.findAll(m.groupValues[2]).map { it.groupValues[1] }.toList()
-            out[deviceName] = contexts
+        val attrAddr = Regex("(?:address|name)\\s*=\\s*\"([^\"]+)\"")
+        val contextBlockRegex = Regex("<context\\s+([^>]+)/?>")
+        val ctxAttrRegex = Regex("(?:context|name)\\s*=\\s*\"([^\"]+)\"")
+        for (m in blockRegex.findAll(xml)) {
+            val attrs = m.groupValues[1]
+            val body = m.groupValues[2]
+            val devKey = attrAddr.find(attrs)?.groupValues?.get(1)?.takeIf { it.isNotBlank() } ?: continue
+            val contexts = if (body.isNotEmpty()) {
+                contextBlockRegex.findAll(body).mapNotNull { ctxMatch ->
+                    ctxAttrRegex.find(ctxMatch.groupValues[1])?.groupValues?.get(1)
+                }.toList()
+            } else emptyList()
+            out[devKey] = (out[devKey].orEmpty() + contexts).distinct()
         }
         return out
     }

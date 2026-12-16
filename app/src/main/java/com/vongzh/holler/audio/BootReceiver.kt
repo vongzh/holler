@@ -40,5 +40,10 @@ class BootReceiver : BroadcastReceiver() {
         if (store.floatingEnabled && android.provider.Settings.canDrawOverlays(context)) {
             FloatingTalkService.start(context)
         }
+
+        // 若用户开启了日志关键词触发，开机一并拉起监听服务
+        if (store.logcatTriggerEnabled) {
+            LogcatTriggerService.start(context)
+        }
     }
 }

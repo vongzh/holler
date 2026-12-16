@@ -7,9 +7,13 @@ import android.media.AudioManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -138,6 +142,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.vongzh.holler.audio.AudioRouteResolver
 import com.vongzh.holler.audio.FloatingTalkService
 import com.vongzh.holler.audio.HollerCommandReceiver
@@ -362,7 +367,7 @@ fun HollerApp() {
 
     val engine = remember { HollerEngine.get(context) }
     val store = remember { PhraseStore(context) }
-    val speaker = remember { PhraseSpeaker(context) }
+    val speaker = remember { PhraseSpeaker.get(context) }
 
     val stageState = remember { mutableStateOf(HollerEngine.Stage.IDLE) }
     var stage by stageState
@@ -472,40 +477,28 @@ fun HollerApp() {
 
     // ------ 引擎配置回灌（把持久化设置同步进引擎） ------
     fun pushEngineConfig() {
-        engine.setVoiceEffect(store.voiceEffect)
-        engine.voiceBridge.gain = store.volumeGain
-        engine.voiceBridge.agcEnabled = store.agcEnabled
+        engine.syncConfig(store)
     }
 
     /** 重新解析音频路由：手动指定优先，其次自动探测。副作用已含 UI 状态与引擎同步。 */
-    fun refreshRouting(context: Context) {
-        val r = AudioRouteResolver.resolve(
-            context,
-            preferredUsage = store.usageOverride.takeIf { it >= 0 },
-            preferredDeviceId = store.outputDeviceId.takeIf { it >= 0 },
-        )
+    fun refreshRouting(@Suppress("UNUSED_PARAMETER") ctx: Context): AudioRouteResolver.RouteInfo {
+        val r = engine.refreshRouting(store)
         route = r
-        engine.targetDevice = r.device
-        engine.usage = r.usage
-        // 录音设备：手动指定的独立解析（resolve 只管输出）
-        engine.inputDevice = engine.findInputDevice(store.inputDeviceId)
+        return r
     }
 
     val playPhraseAudio: (PhraseStore.Item) -> Unit = { item ->
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         hint = "正在播报：${item.text}"
         scope.launch {
-            if (!speaker.isReady) speaker.init()
-            var waited = 0
-            while (!speaker.isReady && waited < 3000) {
-                delay(100)
-                waited += 100
-            }
+            if (!speaker.isReady) speaker.awaitInit(3000L)
             val rawPcm = speaker.synthesize(item.text, store.speechRate, store.pitch)
             if (rawPcm.isNotEmpty()) {
-                val voicePcm = if (store.voiceEffect != VoiceEffect.NATIVE) {
-                    engine.voiceBridge.process(rawPcm)
-                } else rawPcm
+                val voicePcm = withContext(Dispatchers.Default) {
+                    if (store.voiceEffect != VoiceEffect.NATIVE) {
+                        engine.voiceBridge.process(rawPcm)
+                    } else rawPcm
+                }
                 val chime = if (store.chimeEnabled) engine.chimePcm() else ByteArray(0)
                 val gap = if (store.chimeEnabled) ByteArray(16000 * 2 * 120 / 1000) else ByteArray(0)
                 val singlePhrase = chime + gap + voicePcm
@@ -531,21 +524,41 @@ fun HollerApp() {
         hint = if (granted) "麦克风已授权，按住开始喊话" else "需要麦克风权限才能喊话"
     }
 
+    val notifPerm = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    // 前台返回时刷新音频配置与路由（如用户在系统设置或 adb 授予了权限）
+    DisposableEffect(context) {
+        val owner = context as? LifecycleOwner
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                pushEngineConfig()
+                scope.launch(Dispatchers.Default) { refreshRouting(context) }
+            }
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose { owner?.lifecycle?.removeObserver(observer) }
+    }
+
     // TTS 初始化（异步，不阻塞界面）
     LaunchedEffect(Unit) { speaker.init() }
 
-    // 启动时恢复配置 + 探测一次音频路由
+    // 启动时恢复配置 + 请求通知权限 + 探测一次音频路由
     LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         pushEngineConfig()
-        withContext(Dispatchers.Default) { refreshRouting(context) }
+        val r = withContext(Dispatchers.Default) { refreshRouting(context) }
         // 就绪状态不再写进顶栏：设备名已由右上角设备胶囊常驻展示，圆钮内亦有「按住 喊话」暗示，
         // 顶栏只留给事件提示（面板操作结果、播报结果等），避免三处重复。
         // 仅真正的异常才提示。
-        val r = route
-        if (r?.device == null && store.outputDeviceId >= 0) {
+        if (r.device == null && store.outputDeviceId >= 0) {
             hint = "指定的设备不存在"
         }
-
 
         // 启动自动播报
         if (store.launchAutoPlay) {
@@ -553,12 +566,7 @@ fun HollerApp() {
             val items = store.items()
             val target = items.firstOrNull { it.id == store.launchIndex } ?: items.firstOrNull()
             if (target != null) {
-                if (!speaker.isReady) speaker.init()
-                var waited = 0
-                while (!speaker.isReady && waited < 3000) {
-                    delay(100)
-                    waited += 100
-                }
+                if (!speaker.isReady) speaker.awaitInit(3000L)
                 val pcm = if (speaker.isReady) {
                     speaker.synthesize(target.text, store.speechRate, store.pitch)
                 } else {
@@ -566,10 +574,11 @@ fun HollerApp() {
                 }
                 if (pcm.isNotEmpty()) {
                     hint = "启动自动播报：${target.text}"
-                    engine.playPcm(
+                    val processed = withContext(Dispatchers.Default) {
                         if (store.voiceEffect != VoiceEffect.NATIVE) engine.voiceBridge.process(pcm)
                         else pcm
-                    )
+                    }
+                    engine.playPcm(processed)
                 } else {
                     hint = "启动自动播报失败（TTS 未就绪）"
                 }
@@ -601,12 +610,9 @@ fun HollerApp() {
             HollerEngine.Stage.PLAYING -> {
                 val startPlayTime = System.currentTimeMillis()
                 while (engine.isPlaying) {
-                    val passed = (System.currentTimeMillis() - startPlayTime) / 1000f
-                    playingElapsed = passed
-                    // 平滑自然的音频律动包络（正弦波合成，代替剧烈随机跳变）
-                    val smoothWave = (kotlin.math.sin(passed * 4.5) * 0.5 + 0.5).toFloat()
-                    level = (40 + smoothWave * 45).toInt().coerceIn(30, 95)
-                    delay(30)
+                    playingElapsed = (System.currentTimeMillis() - startPlayTime) / 1000f
+                    level = engine.peakLevel
+                    delay(35)
                 }
                 playingElapsed = 0f
             }
@@ -2141,7 +2147,7 @@ private fun SettingsPage(
     store: PhraseStore,
     engine: HollerEngine,
     route: AudioRouteResolver.RouteInfo?,
-    onReresolve: () -> Unit,
+    onReresolve: () -> AudioRouteResolver.RouteInfo,
     onHint: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -2168,9 +2174,31 @@ private fun SettingsPage(
     var autoDock by remember { mutableStateOf(store.floatingAutoDock) }
     var dockMode by remember { androidx.compose.runtime.mutableIntStateOf(store.floatingDockMode) }
 
-    // 通知栏与自启配置
+    // 通知栏与自启/外部触发配置
     var notifyQuick by remember { mutableStateOf(store.notifyQuickActions) }
     var bootAuto by remember { mutableStateOf(store.bootAutoStart) }
+    var launchAutoPlay by remember { mutableStateOf(store.launchAutoPlay) }
+    var allowBroadcast by remember { mutableStateOf(store.allowExternalBroadcast) }
+    var allowBroadcastText by remember { mutableStateOf(store.allowExternalTextBroadcast) }
+    var selectedUsage by remember { androidx.compose.runtime.mutableIntStateOf(store.usageOverride) }
+    var hasLogPerm by remember { mutableStateOf(LogcatTriggerService.hasLogPermission(context)) }
+
+    DisposableEffect(context) {
+        val owner = context as? LifecycleOwner
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                floating = FloatingTalkService.running
+                logcat = LogcatTriggerService.running
+                hasLogPerm = LogcatTriggerService.hasLogPermission(context)
+                launchAutoPlay = store.launchAutoPlay
+                allowBroadcast = store.allowExternalBroadcast
+                allowBroadcastText = store.allowExternalTextBroadcast
+                selectedUsage = store.usageOverride
+            }
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose { owner?.lifecycle?.removeObserver(observer) }
+    }
 
     // 设备清单分类与精简折叠
     var deviceTab by remember { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -2565,9 +2593,10 @@ private fun SettingsPage(
                     title = "应用启动时自动播报",
                     desc = "打开应用后自动播报「★ 标记」的那条快捷语。" +
                         "车机上开机对外喊话容易打扰，默认关闭，请按需开启",
-                    checked = store.launchAutoPlay,
+                    checked = launchAutoPlay,
                     onCheckedChange = {
                         store.launchAutoPlay = it
+                        launchAutoPlay = it
                         onHint(if (it) "已开启：启动后自动播报一次" else "已关闭自动播报")
                     },
                 )
@@ -2632,7 +2661,7 @@ private fun SettingsPage(
                     fontSize = HollerType.Caption,
                 )
                 Spacer(Modifier.height(12.dp))
-                val granted = LogcatTriggerService.hasLogPermission(context)
+                val granted = hasLogPerm
                 LabelValueRow(
                     label = "系统日志权限",
                     value = if (granted) "已授予" else "未授予（需 adb 一次）",
@@ -2681,9 +2710,9 @@ private fun SettingsPage(
                         modifier = Modifier.weight(1f),
                         onClick = {
                             scope.launch {
-                                withContext(Dispatchers.Default) { onReresolve() }
+                                val resolved = withContext(Dispatchers.Default) { onReresolve() }
                                 onHint(
-                                    if (route?.device != null) "已定位车外扬声器"
+                                    if (resolved.device != null) "已定位车外扬声器"
                                     else "仍未识别车外喇叭"
                                 )
                             }
@@ -2698,7 +2727,7 @@ private fun SettingsPage(
                         },
                     )
                 }
-                if (store.outputDeviceId >= 0) {
+                if (store.outputDeviceId >= 0 || store.inputDeviceId >= 0 || selectedUsage >= 0) {
                     Spacer(Modifier.height(8.dp))
                     HollerButton(
                         "清除手动指定（恢复自动探测）",
@@ -2708,9 +2737,10 @@ private fun SettingsPage(
                             store.outputDeviceId = -1
                             store.inputDeviceId = -1
                             store.usageOverride = -1
+                            selectedUsage = -1
                             scope.launch {
-                                withContext(Dispatchers.Default) { onReresolve() }
-                                onHint("已恢复自动探测：${route?.source ?: "未知"}")
+                                val resolved = withContext(Dispatchers.Default) { onReresolve() }
+                                onHint("已恢复自动探测：${resolved.source}")
                             }
                         },
                     )
@@ -2758,20 +2788,25 @@ private fun SettingsPage(
                 )
                 if (sweepResults.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
-                    Text("结果", color = HollerTheme.colors.TextPrimary, fontSize = HollerType.Body)
+                    Text("结果 (${sweepResults.size} 项)", color = HollerTheme.colors.TextPrimary, fontSize = HollerType.Body)
                     Spacer(Modifier.height(6.dp))
-                    sweepResults.takeLast(8).forEach { r ->
+                    sweepResults.forEach { r ->
+                        val isUsed = selectedUsage == r.usage
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 3.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
                                 "${AudioRouteResolver.CANDIDATE_USAGES.indexOfFirst { it.first == r.usage } + 1}. ${r.usageName}",
-                                color = HollerTheme.colors.TextSecondary,
+                                color = if (isUsed) HollerTheme.colors.AccentText else HollerTheme.colors.TextSecondary,
                                 fontSize = HollerType.Caption,
                                 fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 if (r.played) r.routedDevice else (r.error ?: "失败"),
@@ -2780,7 +2815,22 @@ private fun SettingsPage(
                                 fontFamily = FontFamily.Monospace,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
+                            if (r.played) {
+                                MiniAction(
+                                    label = if (isUsed) "已用" else "选用",
+                                    active = isUsed,
+                                    onClick = {
+                                        store.usageOverride = r.usage
+                                        selectedUsage = r.usage
+                                        scope.launch {
+                                            withContext(Dispatchers.Default) { onReresolve() }
+                                            onHint("已锁定音频用途：${r.usageName}")
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -2790,6 +2840,36 @@ private fun SettingsPage(
         // ---------------- 外部触发 ----------------
         item {
             HollerCard(title = "外部触发命令", subtitle = "方控 / 自动化联动") {
+                ToggleRow(
+                    title = "允许外部广播触发",
+                    desc = "关闭后可防止其他应用恶意发送广播触发车外喊话；通知栏快捷控制不受影响",
+                    checked = allowBroadcast,
+                    onCheckedChange = {
+                        store.allowExternalBroadcast = it
+                        allowBroadcast = it
+                        if (!it && allowBroadcastText) {
+                            store.allowExternalTextBroadcast = false
+                            allowBroadcastText = false
+                        }
+                        onHint(if (it) "已允许外部广播触发" else "已禁止外部广播触发")
+                    },
+                )
+                Spacer(Modifier.height(10.dp))
+                ToggleRow(
+                    title = "允许外部任意文本播报",
+                    desc = "仅当需要第三方工具通过 EXTRA_TEXT 传入自定义语音时开启（需先允许外部广播）",
+                    checked = allowBroadcastText && allowBroadcast,
+                    onCheckedChange = { want ->
+                        if (want && !allowBroadcast) {
+                            store.allowExternalBroadcast = true
+                            allowBroadcast = true
+                        }
+                        store.allowExternalTextBroadcast = want
+                        allowBroadcastText = want
+                        onHint(if (want) "已允许外部任意文本播报" else "已关闭外部任意文本播报")
+                    },
+                )
+                Spacer(Modifier.height(12.dp))
                 Text(
                     "可通过广播触发喊话，便于方向盘按键映射或 Tasker 等自动化工具调用：",
                     color = HollerTheme.colors.TextSecondary,
@@ -3191,6 +3271,8 @@ private fun SettingsPage(
     if (dialogKind == DialogKind.KEYWORD) {
         TextInputDialog(
             initial = keyword,
+            title = "自定义触发关键词",
+            hintText = "例如：请倒车、碰撞、行人",
             onDismiss = { dialogKind = DialogKind.NONE },
             onConfirm = { text ->
                 val t = text.trim()
@@ -3210,6 +3292,8 @@ private fun SettingsPage(
     editingPhraseItem?.let { item ->
         TextInputDialog(
             initial = item.text,
+            title = "编辑快捷短语",
+            hintText = "输入车外喊话内容",
             onDismiss = { editingPhraseItem = null },
             onConfirm = { text ->
                 val t = text.trim()
@@ -3229,6 +3313,8 @@ private fun SettingsPage(
     if (isAddingPhrase) {
         TextInputDialog(
             initial = "",
+            title = "新增快捷短语",
+            hintText = "输入车外喊话内容",
             onDismiss = { isAddingPhrase = false },
             onConfirm = { text ->
                 val t = text.trim()
@@ -3423,53 +3509,96 @@ private fun ToggleRow(
 
 
 // ======================================================================
-// 文本输入（系统对话框）
+// 文本输入（Flyme Auto 毛玻璃弹窗 + 系统 EditText 输入栈）
 // ======================================================================
 
 /**
- * 用系统 AlertDialog 承载文本输入。
- *
- * 为什么不用 Compose 的 BasicTextField：
- *   车机输入法（语音/手写）对 Compose 自绘文本域的兼容性不稳，
- *   系统 EditText 走的是系统输入栈，最可靠。
- *
- * 生命周期：对话框在 LaunchedEffect 中创建，在 DisposableEffect 中关闭，
- * 避免 Composable 重组时弹出多个实例。
+ * 以 Compose Dialog 承载 Flyme Auto 风格外观，内部用 AndroidView 承载系统 EditText：
+ *   1. 视觉与主界面统一的圆角、描边、文字层级与底部按钮；
+ *   2. 保留原生 EditText 确保车机语音/手写输入法稳定弹出与提交。
  */
 @Composable
 private fun TextInputDialog(
     initial: String,
+    title: String = "快捷语内容",
+    hintText: String = "输入喊话内容",
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
-    val context = LocalContext.current
-    var dialog by remember { mutableStateOf<android.app.AlertDialog?>(null) }
-
     val colors = HollerTheme.colors
-    LaunchedEffect(Unit) {
-        val pad = (20 * context.resources.displayMetrics.density).toInt()
-        val input = android.widget.EditText(context).apply {
-            setText(initial)
-            setHint("输入喊话内容")
-            setSingleLine(false)
-            setTextColor(colors.TextPrimary.toArgb())
-            setHintTextColor(colors.TextSecondary.toArgb())
-            setPadding(pad, pad / 2, pad, pad / 2)
-        }
-        dialog = android.app.AlertDialog.Builder(context)
-            .setTitle("快捷语内容")
-            .setView(input)
-            .setPositiveButton("确定") { _, _ ->
-                onConfirm(input.text?.toString().orEmpty())
-            }
-            .setNegativeButton("取消") { _, _ -> onDismiss() }
-            .setOnCancelListener { onDismiss() }
-            .create()
-            .also { it.show() }
-    }
+    var editTextRef by remember { mutableStateOf<android.widget.EditText?>(null) }
 
-    DisposableEffect(Unit) {
-        onDispose { runCatching { dialog?.dismiss() } }
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 380.dp, max = 520.dp)
+                .padding(horizontal = 24.dp)
+                .clip(HollerShapes.Sheet)
+                .background(colors.BgSurface)
+                .border(BorderStroke(1.dp, colors.StrokeStrong), HollerShapes.Sheet)
+                .padding(22.dp),
+        ) {
+            Text(
+                text = title,
+                color = colors.TextPrimary,
+                fontSize = HollerType.Section,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(14.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(HollerShapes.Control)
+                    .background(colors.BgBase.copy(alpha = 0.65f))
+                    .border(BorderStroke(1.dp, colors.Stroke), HollerShapes.Control)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                AndroidView(
+                    modifier = Modifier.fillMaxWidth(),
+                    factory = { ctx ->
+                        android.widget.EditText(ctx).apply {
+                            background = null
+                            setText(initial)
+                            setSelection(initial.length)
+                            hint = hintText
+                            setSingleLine(false)
+                            maxLines = 4
+                            textSize = 15f
+                            setTextColor(colors.TextPrimary.toArgb())
+                            setHintTextColor(colors.TextSecondary.toArgb())
+                            setPadding(0, 4, 0, 4)
+                            editTextRef = this
+                        }
+                    },
+                    update = { edit ->
+                        edit.setTextColor(colors.TextPrimary.toArgb())
+                        edit.setHintTextColor(colors.TextSecondary.toArgb())
+                        edit.hint = hintText
+                    },
+                )
+            }
+            Spacer(Modifier.height(18.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                HollerButton(
+                    text = "取消",
+                    primary = false,
+                    modifier = Modifier.weight(1f),
+                    onClick = onDismiss,
+                )
+                HollerButton(
+                    text = "确定",
+                    primary = true,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onConfirm(editTextRef?.text?.toString().orEmpty()) },
+                )
+            }
+        }
     }
 }
 

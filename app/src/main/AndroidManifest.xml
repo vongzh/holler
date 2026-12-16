@@ -73,7 +73,7 @@
         <service
             android:name=".audio.HollerForegroundService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|microphone">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="in-car voice broadcast notification controls and keepalive" />
@@ -83,7 +83,7 @@
         <service
             android:name=".audio.FloatingTalkService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|microphone">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="floating talk button overlay for in-car voice broadcast" />
