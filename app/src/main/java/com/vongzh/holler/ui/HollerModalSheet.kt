@@ -65,6 +65,7 @@ fun HollerModalSheet(
     cornerRadius: Dp = 28.dp,
     shadowElevation: Dp = 24.dp,
     containerColor: Color = HollerTheme.colors.BrandElevated,
+    borderColor: Color = HollerTheme.colors.Stroke,
     scrimColor: Color = Color.Transparent,
     contentPadding: PaddingValues = PaddingValues(horizontal = 26.dp, vertical = 22.dp),
     useImePadding: Boolean = false,
@@ -118,7 +119,7 @@ fun HollerModalSheet(
                     )
                     .clip(shape)
                     .background(containerColor)
-                    .border(BorderStroke(1.dp, HollerTheme.colors.Stroke), shape)
+                    .border(BorderStroke(1.dp, borderColor), shape)
                     .padding(contentPadding),
             ) {
                 Column(content = content)

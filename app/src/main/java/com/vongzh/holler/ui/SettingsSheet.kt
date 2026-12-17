@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -70,7 +71,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -102,17 +105,16 @@ private enum class DialogKind { NONE, KEYWORD }
 
 private enum class SettingsCategory(
     val title: String,
-    val subtitle: String,
     val icon: ImageVector,
 ) {
-    GENERAL("外观与播报", "主题 · 语速音调", Icons.Rounded.Tune),
-    PHRASES("快捷语库", "常用语 · 默认首播", Icons.Rounded.Bolt),
-    TRIGGERS("悬浮与联动", "悬浮球 · 日志 · 自启", Icons.Rounded.AutoAwesome),
-    AUDIO("音频与自检", "路由 · 扫频 · 设备", Icons.AutoMirrored.Rounded.VolumeUp),
-    ABOUT("关于与安全", "版本 · 行车守则", Icons.Rounded.Info),
+    GENERAL("外观与播报", Icons.Rounded.Tune),
+    PHRASES("快捷语库", Icons.Rounded.Bolt),
+    TRIGGERS("悬浮与联动", Icons.Rounded.AutoAwesome),
+    AUDIO("音频与自检", Icons.AutoMirrored.Rounded.VolumeUp),
+    ABOUT("关于与安全", Icons.Rounded.Info),
 }
 
-/** 系统设置与参数诊断全屏弹窗（使用统一弹性进出场动画）。 */
+/** Flyme Auto 风格系统设置浮层面板（无黑遮罩、柔和分栏留白）。 */
 @Composable
 internal fun SettingsDialog(
     visible: Boolean,
@@ -125,27 +127,34 @@ internal fun SettingsDialog(
     onHint: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isDark = HollerTheme.colors.BgBase.luminance() < 0.5f
+    val sheetBg = if (isDark) Color(0xFF101822) else Color(0xFFF3F6FA)
+    val sheetBorder = if (isDark) HollerTheme.colors.Stroke else Color.White.copy(alpha = 0.92f)
+
     HollerModalSheet(
         visible = visible,
         onDismiss = onDismiss,
         cornerRadius = 28.dp,
         shadowElevation = 28.dp,
-        containerColor = HollerTheme.colors.BgBase,
-        scrimColor = Color.Black.copy(alpha = 0.45f),
-        contentPadding = PaddingValues(24.dp),
+        containerColor = sheetBg,
+        borderColor = sheetBorder,
+        scrimColor = Color.Transparent,
+        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 20.dp),
         cardModifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 32.dp, vertical = 24.dp),
+            .widthIn(max = 980.dp)
+            .fillMaxWidth(0.90f)
+            .heightIn(max = 640.dp)
+            .fillMaxHeight(0.88f),
     ) {
         HollerSheetHeader(
-            title = "系统设置与参数诊断",
-            subtitle = "悬浮窗 / 日志联动 / 车规级音频路由与设备自检",
+            title = "系统设置",
+            subtitle = "座舱喊话偏好 · 语音库 · 音频通道",
             onDismiss = onDismiss,
             icon = Icons.Rounded.Settings,
-            titleSize = 20.sp,
-            closeButtonSize = 36.dp,
+            titleSize = 19.sp,
+            closeButtonSize = 34.dp,
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(18.dp))
         Box(Modifier.weight(1f)) {
             SettingsPage(
                 context = context,
@@ -732,16 +741,22 @@ private fun SettingsPage(
         if (useTwoPane) {
             Row(
                 modifier = Modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 SettingsCategorySidebar(
                     selected = selectedCategory,
                     phraseCount = phraseListItems.size,
-                    floatingEnabled = floating,
                     onSelect = selectCategory,
                     modifier = Modifier
-                        .width(214.dp)
+                        .width(176.dp)
                         .fillMaxHeight(),
+                )
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .padding(vertical = 8.dp)
+                        .background(HollerTheme.colors.Stroke.copy(alpha = 0.45f)),
                 )
                 renderCategoryContent(
                     Modifier
@@ -838,90 +853,94 @@ private fun SettingsPage(
 private fun SettingsCategorySidebar(
     selected: SettingsCategory,
     phraseCount: Int,
-    floatingEnabled: Boolean,
     onSelect: (SettingsCategory) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isDark = HollerTheme.colors.BgBase.luminance() < 0.5f
     Column(
         modifier = modifier
-            .clip(HollerShapes.Card)
-            .background(HollerTheme.colors.Brand)
-            .border(BorderStroke(1.dp, HollerTheme.colors.Stroke), HollerShapes.Card)
             .verticalScroll(rememberScrollState())
-            .padding(10.dp),
+            .padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         SettingsCategory.entries.forEach { cat ->
             val isSelected = cat == selected
+            val targetBg = when {
+                !isSelected -> Color.Transparent
+                isDark -> HollerTheme.colors.BrandElevated
+                else -> Color.White
+            }
             val itemBg by animateColorAsState(
-                targetValue = if (isSelected) HollerTheme.colors.BrandElevated else Color.Transparent,
+                targetValue = targetBg,
                 animationSpec = tween(160),
                 label = "settingsNavBg",
             )
-            val itemBorder by animateColorAsState(
-                targetValue = if (isSelected) HollerTheme.colors.Accent.copy(alpha = 0.55f) else Color.Transparent,
+            val contentColor by animateColorAsState(
+                targetValue = if (isSelected) HollerTheme.colors.AccentText else HollerTheme.colors.TextSecondary,
                 animationSpec = tween(160),
-                label = "settingsNavBorder",
+                label = "settingsNavFg",
             )
-            val subtitle = when (cat) {
-                SettingsCategory.PHRASES -> "共 $phraseCount 条短语"
-                SettingsCategory.TRIGGERS -> if (floatingEnabled) "悬浮窗运行中" else cat.subtitle
-                else -> cat.subtitle
-            }
+            val titleColor by animateColorAsState(
+                targetValue = if (isSelected) HollerTheme.colors.TextPrimary else HollerTheme.colors.TextSecondary,
+                animationSpec = tween(160),
+                label = "settingsNavTitle",
+            )
+            val itemShape = RoundedCornerShape(15.dp)
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .height(46.dp)
+                    .then(
+                        if (isSelected && !isDark) {
+                            Modifier.shadow(
+                                elevation = 4.dp,
+                                shape = itemShape,
+                                ambientColor = Color(0x141C2C40),
+                                spotColor = Color(0x1F1C2C40),
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clip(itemShape)
                     .background(itemBg)
-                    .border(BorderStroke(1.dp, itemBorder), RoundedCornerShape(16.dp))
+                    .then(
+                        if (isSelected && isDark) {
+                            Modifier.border(
+                                BorderStroke(1.dp, HollerTheme.colors.Stroke),
+                                itemShape,
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
                     .clickable { onSelect(cat) }
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (isSelected) {
-                    Box(
-                        modifier = Modifier
-                            .width(3.5.dp)
-                            .height(24.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(HollerTheme.colors.Accent),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isSelected) HollerTheme.colors.Accent.copy(alpha = 0.16f)
-                            else HollerTheme.colors.BrandElevated,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = cat.icon,
-                        contentDescription = cat.title,
-                        tint = if (isSelected) HollerTheme.colors.AccentText else HollerTheme.colors.TextSecondary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
+                Icon(
+                    imageVector = cat.icon,
+                    contentDescription = cat.title,
+                    tint = contentColor,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = cat.title,
+                    color = titleColor,
+                    fontSize = 14.5.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (cat == SettingsCategory.PHRASES) {
                     Text(
-                        text = cat.title,
-                        color = HollerTheme.colors.TextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = subtitle,
-                        color = if (isSelected) HollerTheme.colors.AccentText else HollerTheme.colors.TextSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        text = "$phraseCount",
+                        color = if (isSelected) HollerTheme.colors.AccentText else HollerTheme.colors.TextSecondary.copy(alpha = 0.7f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
             }
