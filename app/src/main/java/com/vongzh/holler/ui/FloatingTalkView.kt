@@ -126,6 +126,7 @@ class FloatingTalkView(context: Context) : View(context) {
     var mode: Mode = Mode.COLLAPSED
         set(v) {
             field = v
+            syncBreathAnimator()
             invalidate()
         }
 
@@ -147,6 +148,7 @@ class FloatingTalkView(context: Context) : View(context) {
     var state: Int = 0
         set(v) {
             field = v
+            post { syncBreathAnimator() }
             postInvalidate()
         }
 
@@ -266,29 +268,40 @@ class FloatingTalkView(context: Context) : View(context) {
     // 灵动形变展开/收起过渡动画 (0f = COLLAPSED, 1f = EXPANDED)
     private var morphProgress = 0f
     private var morphAnimator: ValueAnimator? = null
+    private var snapAnimator: ValueAnimator? = null
 
     // 车规座舱呼吸能量微光动画 (0f ~ 1f)
     private var breathPhase = 0f
     private var breathAnimator: ValueAnimator? = null
 
     init {
-        startBreathAnimation()
+        syncBreathAnimator()
     }
 
-    private fun startBreathAnimation() {
-        breathAnimator?.cancel()
-        breathAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1300
-            repeatMode = ValueAnimator.REVERSE
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener {
-                breathPhase = it.animatedValue as Float
-                if (state != 0 || mode == Mode.EXPANDED || morphProgress > 0f) {
-                    invalidate()
+    private fun shouldAnimateBreath(): Boolean =
+        state != 0 || mode == Mode.EXPANDED || morphProgress > 0f
+
+    private fun syncBreathAnimator() {
+        if (shouldAnimateBreath()) {
+            if (breathAnimator?.isRunning == true) return
+            breathAnimator?.cancel()
+            breathAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 1300
+                repeatMode = ValueAnimator.REVERSE
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = AccelerateDecelerateInterpolator()
+                addUpdateListener {
+                    breathPhase = it.animatedValue as Float
+                    if (shouldAnimateBreath()) {
+                        invalidate()
+                    }
                 }
+                start()
             }
-            start()
+        } else {
+            breathAnimator?.cancel()
+            breathAnimator = null
+            breathPhase = 0f
         }
     }
 
@@ -296,7 +309,7 @@ class FloatingTalkView(context: Context) : View(context) {
         currentWinX = x
         currentWinY = y
         val screenW = resources.displayMetrics.widthPixels
-        isDockedLeft = (x + iconSizePx / 2) < (screenW / 2)
+        isDockedLeft = (x + dockedWidthPx / 2) < (screenW / 2)
     }
 
     // ------------------------------------------------------------------
@@ -305,7 +318,6 @@ class FloatingTalkView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        Log.i("Holler/Floating", "onDraw called: w=$width, h=$height, mode=$mode, morphProgress=$morphProgress, state=$state")
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0 || h <= 0) return
@@ -773,7 +785,7 @@ class FloatingTalkView(context: Context) : View(context) {
             canvas.drawText("车外对讲", talkTextX, micCy + dp(10.5f), subTextPaint)
 
             // 中央光学分割线
-            drawOpticalDivider(canvas, dp(98f), dp(10f), h - dp(10f))
+            drawOpticalDivider(canvas, dp(98f), dp(10f), h - dp(10f), alpha = alphaInt)
 
             // 右侧播报区域内容
             val chipLeft = dp(106f)
@@ -786,7 +798,7 @@ class FloatingTalkView(context: Context) : View(context) {
             chipPaint.alpha = alphaInt
             canvas.drawRoundRect(chipRect, chipR, chipR, chipPaint)
 
-            drawBroadcastHorn(canvas, chipLeft + dp(13f), micCy, if (isDarkTheme) 0xFF38BDF8.toInt() else 0xFF0284C7.toInt(), 0.95f)
+            drawBroadcastHorn(canvas, chipLeft + dp(13f), micCy, if (isDarkTheme) 0xFF38BDF8.toInt() else 0xFF0284C7.toInt(), 0.95f, alpha = alphaInt)
 
             textPaint.color = if (isDarkTheme) DARK_TEXT else LIGHT_TEXT
             textPaint.alpha = alphaInt
@@ -1156,8 +1168,9 @@ class FloatingTalkView(context: Context) : View(context) {
     /**
      * 车规矢量声波喇叭徽标
      */
-    private fun drawBroadcastHorn(canvas: Canvas, cx: Float, cy: Float, color: Int, scale: Float) {
+    private fun drawBroadcastHorn(canvas: Canvas, cx: Float, cy: Float, color: Int, scale: Float, alpha: Int = 255) {
         hornFillPaint.color = color
+        hornFillPaint.alpha = alpha
         val s = dp(4.8f) * scale
         val path = tmpPath.apply {
             reset()
@@ -1170,17 +1183,20 @@ class FloatingTalkView(context: Context) : View(context) {
             close()
         }
         canvas.drawPath(path, hornFillPaint)
+        hornFillPaint.alpha = 255
 
         iconPaint.color = color
+        iconPaint.alpha = alpha
         iconPaint.strokeWidth = dp(1.3f) * scale
         tmpRect2.set(cx + s * 0.25f, cy - s * 0.48f, cx + s * 0.90f, cy + s * 0.48f)
         canvas.drawArc(tmpRect2, -38f, 76f, false, iconPaint)
+        iconPaint.alpha = 255
     }
 
     /**
      * 中央光学微光分割线
      */
-    private fun drawOpticalDivider(canvas: Canvas, x: Float, top: Float, bottom: Float) {
+    private fun drawOpticalDivider(canvas: Canvas, x: Float, top: Float, bottom: Float, alpha: Int = 255) {
         val key = (if (isDarkTheme) 1L else 0L) or
             (x.toBits().toLong() shl 1) xor (top.toBits().toLong() shl 20) xor (bottom.toBits().toLong() shl 40)
         val divShader = cachedDividerShader?.takeIf { cachedDividerKey == key } ?: LinearGradient(
@@ -1194,9 +1210,11 @@ class FloatingTalkView(context: Context) : View(context) {
             cachedDividerShader = it
         }
         strokePaint.shader = divShader
+        strokePaint.alpha = alpha
         strokePaint.strokeWidth = dp(1f)
         canvas.drawLine(x, top, x, bottom, strokePaint)
         strokePaint.shader = null
+        strokePaint.alpha = 255
     }
 
     /**
@@ -1219,6 +1237,7 @@ class FloatingTalkView(context: Context) : View(context) {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                snapAnimator?.cancel()
                 downRawX = event.rawX
                 downRawY = event.rawY
                 lastTouchRawX = event.rawX
@@ -1270,7 +1289,7 @@ class FloatingTalkView(context: Context) : View(context) {
                     // 展开状态下一旦拖动，立即收拢为图标并跟随手指
                     if (mode == Mode.EXPANDED) {
                         mode = Mode.COLLAPSED
-                        onWindowLayout?.invoke(iconSizePx, iconSizePx, currentWinX, currentWinY)
+                        onWindowLayout?.invoke(dockedWidthPx, dockedHeightPx, currentWinX, currentWinY)
                     }
                     invalidate()
                 }
@@ -1330,16 +1349,19 @@ class FloatingTalkView(context: Context) : View(context) {
     }
 
     private fun handleClick(localX: Float, localY: Float, zone: Int) {
-        val now = System.currentTimeMillis()
-        if (now - lastTapTime < 260) {
-            // 双击：立即收起面板
-            lastTapTime = 0
-            collapseToDock()
-            return
-        }
-        lastTapTime = now
-
         if (mode == Mode.EXPANDED && morphProgress >= 0.7f) {
+            if (zone == 1 || zone == 2) {
+                val now = System.currentTimeMillis()
+                if (now - lastTapTime < 260) {
+                    // 仅主操作区双击立即收起，避免快速连按“换一句”误收起面板
+                    lastTapTime = 0
+                    collapseToDock()
+                    return
+                }
+                lastTapTime = now
+            } else {
+                lastTapTime = 0
+            }
             when (zone) {
                 3 -> {
                     // 点击【✕】：立即收起
@@ -1378,62 +1400,88 @@ class FloatingTalkView(context: Context) : View(context) {
                 }
             }
         } else if (mode == Mode.COLLAPSED || morphProgress <= 0.3f) {
+            lastTapTime = 0
             // 收起态下轻触悬浮球：立即向内展开灵动流体胶囊！
             expandCapsule()
         }
     }
 
     /**
-     * 拖动释放后处理：自由停放 + 靠近边缘智能磁吸贴边
+     * 拖动释放后处理：自由停放 + 靠近边缘智能平滑磁吸贴边
      */
     private fun finishDrag() {
         val screenW = resources.displayMetrics.widthPixels
         val snapEdgeThreshold = dp(56f).toInt() // 靠近边缘 56dp 内磁吸贴边
 
-        if (currentWinX < snapEdgeThreshold) {
-            currentWinX = 0
-            isDockedLeft = true
-        } else if (currentWinX > screenW - dockedWidthPx - snapEdgeThreshold) {
-            currentWinX = screenW - dockedWidthPx
-            isDockedLeft = false
-        } else {
-            // 停在屏幕中间：完全自由保留位置！
-            isDockedLeft = (currentWinX + dockedWidthPx / 2) < (screenW / 2)
+        val startX = currentWinX
+        val targetX = when {
+            startX < snapEdgeThreshold -> {
+                isDockedLeft = true
+                0
+            }
+            startX > screenW - dockedWidthPx - snapEdgeThreshold -> {
+                isDockedLeft = false
+                screenW - dockedWidthPx
+            }
+            else -> {
+                isDockedLeft = (startX + dockedWidthPx / 2) < (screenW / 2)
+                startX
+            }
         }
 
         mode = Mode.COLLAPSED
         morphProgress = 0f
         morphAnimator?.cancel()
-        onWindowLayout?.invoke(dockedWidthPx, dockedHeightPx, currentWinX, currentWinY)
-        onSavePosition?.invoke(currentWinX, currentWinY)
+        snapAnimator?.cancel()
+
+        if (targetX != startX) {
+            snapAnimator = ValueAnimator.ofInt(startX, targetX).apply {
+                duration = 160
+                interpolator = DecelerateInterpolator(1.8f)
+                addUpdateListener { anim ->
+                    currentWinX = anim.animatedValue as Int
+                    onWindowLayout?.invoke(dockedWidthPx, dockedHeightPx, currentWinX, currentWinY)
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        currentWinX = targetX
+                        onSavePosition?.invoke(currentWinX, currentWinY)
+                    }
+                })
+                start()
+            }
+        } else {
+            onWindowLayout?.invoke(dockedWidthPx, dockedHeightPx, currentWinX, currentWinY)
+            onSavePosition?.invoke(currentWinX, currentWinY)
+        }
     }
 
     /**
      * 展开为单层灵动流体胶囊控制面板（276 × 52dp）
      */
     fun expandCapsule() {
+        snapAnimator?.cancel()
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
         val newW = expandedWidthPx
         val newH = expandedHeightPx
-        val snapLeft = (currentWinX + iconSizePx / 2) < (screenW / 2)
+        val snapLeft = (currentWinX + dockedWidthPx / 2) < (screenW / 2)
         isDockedLeft = snapLeft
 
         val isAtLeftEdge = currentWinX <= dp(12f).toInt()
-        val isAtRightEdge = currentWinX >= screenW - iconSizePx - dp(12f).toInt()
+        val isAtRightEdge = currentWinX >= screenW - dockedWidthPx - dp(12f).toInt()
 
         val newX = when {
             isAtLeftEdge -> 0
             isAtRightEdge -> screenW - newW
             snapLeft -> currentWinX.coerceAtMost(screenW - newW)
-            else -> (currentWinX + iconSizePx - newW).coerceAtLeast(0)
+            else -> (currentWinX + dockedWidthPx - newW).coerceAtLeast(0)
         }
         val newY = currentWinY.coerceIn(
             dp(20f).toInt(),
             screenH - newH - dp(20f).toInt()
         )
 
-        Log.i("Holler/Floating", "expandCapsule: newX=$newX, newY=$newY, newW=$newW, newH=$newH, isAtRightEdge=$isAtRightEdge, curProgress=$morphProgress")
         currentWinX = newX
         currentWinY = newY
         mode = Mode.EXPANDED
@@ -1447,17 +1495,6 @@ class FloatingTalkView(context: Context) : View(context) {
                 morphProgress = it.animatedValue as Float
                 invalidate()
             }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationStart(animation: Animator) {
-                    Log.i("Holler/Floating", "morphAnimator START")
-                }
-                override fun onAnimationEnd(animation: Animator) {
-                    Log.i("Holler/Floating", "morphAnimator END: morphProgress=$morphProgress")
-                }
-                override fun onAnimationCancel(animation: Animator) {
-                    Log.i("Holler/Floating", "morphAnimator CANCEL: morphProgress=$morphProgress")
-                }
-            })
             start()
         }
         scheduleAutoCollapseTimer()
@@ -1468,6 +1505,7 @@ class FloatingTalkView(context: Context) : View(context) {
      */
     fun collapseToDock() {
         cancelAutoCollapseTimer()
+        snapAnimator?.cancel()
         morphAnimator?.cancel()
         morphAnimator = ValueAnimator.ofFloat(morphProgress, 0f).apply {
             duration = 200
@@ -1497,6 +1535,7 @@ class FloatingTalkView(context: Context) : View(context) {
                     currentWinX = newX
                     onWindowLayout?.invoke(newW, newH, newX, currentWinY)
                     onSavePosition?.invoke(currentWinX, currentWinY)
+                    syncBreathAnimator()
                 }
             })
             start()
@@ -1531,10 +1570,10 @@ class FloatingTalkView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
-        Log.i("Holler/Floating", "onDetachedFromWindow called!")
         cancelLongPressTalk()
         cancelAutoCollapseTimer()
         scaleAnimator?.cancel()
+        snapAnimator?.cancel()
         morphAnimator?.cancel()
         breathAnimator?.cancel()
         super.onDetachedFromWindow()

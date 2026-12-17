@@ -7,17 +7,29 @@ import android.provider.Settings
 import android.widget.EditText
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,15 +38,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -54,7 +73,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,7 +100,19 @@ import com.vongzh.holler.ui.theme.HollerType
 
 private enum class DialogKind { NONE, KEYWORD }
 
-/** 系统设置与参数诊断全屏弹窗。 */
+private enum class SettingsCategory(
+    val title: String,
+    val subtitle: String,
+    val icon: ImageVector,
+) {
+    GENERAL("外观与播报", "主题 · 语速音调", Icons.Rounded.Tune),
+    PHRASES("快捷语库", "常用语 · 默认首播", Icons.Rounded.Bolt),
+    TRIGGERS("悬浮与联动", "悬浮球 · 日志 · 自启", Icons.Rounded.AutoAwesome),
+    AUDIO("音频与自检", "路由 · 扫频 · 设备", Icons.AutoMirrored.Rounded.VolumeUp),
+    ABOUT("关于与安全", "版本 · 行车守则", Icons.Rounded.Info),
+}
+
+/** 系统设置与参数诊断全屏弹窗（使用统一弹性进出场动画）。 */
 @Composable
 internal fun SettingsDialog(
     visible: Boolean,
@@ -92,61 +125,42 @@ internal fun SettingsDialog(
     onHint: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    if (!visible) return
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+    HollerModalSheet(
+        visible = visible,
+        onDismiss = onDismiss,
+        cornerRadius = 28.dp,
+        shadowElevation = 28.dp,
+        containerColor = HollerTheme.colors.BgBase,
+        scrimColor = Color.Black.copy(alpha = 0.45f),
+        contentPadding = PaddingValues(24.dp),
+        cardModifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 32.dp, vertical = 24.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.65f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { onDismiss() },
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 32.dp, vertical = 24.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(HollerTheme.colors.BgBase)
-                    .border(BorderStroke(1.dp, HollerTheme.colors.Stroke), RoundedCornerShape(28.dp))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {},
-            ) {
-                Column(Modifier.fillMaxSize().padding(24.dp)) {
-                    HollerSheetHeader(
-                        title = "系统设置与参数诊断",
-                        subtitle = "悬浮窗 / 日志联动 / 车规级音频路由与设备自检",
-                        onDismiss = onDismiss,
-                        icon = Icons.Rounded.Settings,
-                        titleSize = 20.sp,
-                        closeButtonSize = 36.dp,
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Box(Modifier.weight(1f)) {
-                        SettingsPage(
-                            context = context,
-                            store = store,
-                            engine = engine,
-                            route = route,
-                            onReresolve = onReresolve,
-                            onPhrasesChanged = onPhrasesChanged,
-                            onHint = onHint,
-                        )
-                    }
-                }
-            }
+        HollerSheetHeader(
+            title = "系统设置与参数诊断",
+            subtitle = "悬浮窗 / 日志联动 / 车规级音频路由与设备自检",
+            onDismiss = onDismiss,
+            icon = Icons.Rounded.Settings,
+            titleSize = 20.sp,
+            closeButtonSize = 36.dp,
+        )
+        Spacer(Modifier.height(16.dp))
+        Box(Modifier.weight(1f)) {
+            SettingsPage(
+                context = context,
+                store = store,
+                engine = engine,
+                route = route,
+                onReresolve = onReresolve,
+                onPhrasesChanged = onPhrasesChanged,
+                onHint = onHint,
+            )
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsPage(
     context: Context,
@@ -158,6 +172,8 @@ private fun SettingsPage(
     onHint: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    var selectedCategory by remember { mutableStateOf(SettingsCategory.GENERAL) }
 
     var floating by remember { mutableStateOf(FloatingTalkService.running) }
     var logcat by remember { mutableStateOf(LogcatTriggerService.running) }
@@ -226,460 +242,538 @@ private fun SettingsPage(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(HollerSpacing.CardGap),
-    ) {
-        // ---------------- 外观与主题 ----------------
-        item {
-            HollerCard(title = "外观与主题") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("界面模式", color = HollerTheme.colors.TextPrimary, fontSize = HollerType.Body)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("跟随系统", "浅色", "深色").forEachIndexed { index, label ->
-                            val selected = themeModeState == index
-                            Box(
-                                modifier = Modifier
-                                    .clip(HollerShapes.Control)
-                                    .background(if (selected) HollerTheme.colors.AccentSoft else Color.Transparent)
-                                    .border(
-                                        1.dp,
-                                        if (selected) HollerTheme.colors.Accent else HollerTheme.colors.Stroke,
-                                        HollerShapes.Control,
-                                    )
-                                    .clickable {
-                                        store.themeMode = index
-                                        themeModeState = index
-                                        onHint("界面模式已更改为：$label")
+    val renderCategoryContent: @Composable (Modifier) -> Unit = { paneModifier ->
+        AnimatedContent(
+            targetState = selectedCategory,
+            transitionSpec = {
+                (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 20 }) togetherWith
+                    fadeOut(tween(120))
+            },
+            label = "settingsCategoryPane",
+            modifier = paneModifier,
+        ) { category ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(HollerSpacing.CardGap),
+            ) {
+                when (category) {
+                    SettingsCategory.GENERAL -> {
+                        item {
+                            HollerCard(title = "外观与主题") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("界面模式", color = HollerTheme.colors.TextPrimary, fontSize = HollerType.Body)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        listOf("跟随系统", "浅色", "深色").forEachIndexed { index, label ->
+                                            val selected = themeModeState == index
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(HollerShapes.Control)
+                                                    .background(if (selected) HollerTheme.colors.AccentSoft else Color.Transparent)
+                                                    .border(
+                                                        1.dp,
+                                                        if (selected) HollerTheme.colors.Accent else HollerTheme.colors.Stroke,
+                                                        HollerShapes.Control,
+                                                    )
+                                                    .clickable {
+                                                        store.themeMode = index
+                                                        themeModeState = index
+                                                        onHint("界面模式已更改为：$label")
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            ) {
+                                                Text(
+                                                    label,
+                                                    color = if (selected) HollerTheme.colors.AccentText else HollerTheme.colors.TextSecondary,
+                                                    fontSize = HollerType.Caption,
+                                                )
+                                            }
+                                        }
                                     }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
+                                }
+                            }
+                        }
+
+                        item {
+                            HollerCard(title = "快捷语播报参数", subtitle = "TTS 语音生成与防喧扰配置") {
+                                HollerSlider(
+                                    value = rate,
+                                    onValueChange = {
+                                        rate = it
+                                        store.speechRate = it
+                                    },
+                                    range = 0.5f..2.0f,
+                                    valueLabel = "语速 ${"%.1f".format(rate)}",
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                HollerSlider(
+                                    value = pitch,
+                                    onValueChange = {
+                                        pitch = it
+                                        store.pitch = it
+                                    },
+                                    range = 0.5f..2.0f,
+                                    valueLabel = "音调 ${"%.1f".format(pitch)}",
+                                )
+                                Spacer(Modifier.height(14.dp))
+                                ToggleRow(
+                                    title = "优雅提示前导音（叮咚）",
+                                    desc = "播报前先响一声轻柔和弦提示音，更显文明礼貌",
+                                    checked = chime,
+                                    onCheckedChange = {
+                                        chime = it
+                                        store.chimeEnabled = it
+                                        onHint(if (it) "已开启前导提示音" else "已关闭前导提示音")
+                                    },
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("自动连播次数", color = HollerTheme.colors.TextPrimary, fontSize = HollerType.Body)
+                                        Text("在嘈杂路况下可自动重复 2 次或 3 次", color = HollerTheme.colors.TextSecondary, fontSize = HollerType.Caption)
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        listOf(1, 2, 3).forEach { count ->
+                                            HollerChip(
+                                                label = "${count}次",
+                                                selected = repeatCount == count,
+                                                onClick = {
+                                                    repeatCount = count
+                                                    store.repeatCount = count
+                                                    onHint("已设置自动连播 ${count} 次")
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    SettingsCategory.PHRASES -> {
+                        item {
+                            HollerCard(title = "快捷语库管理", subtitle = "共 ${phraseListItems.size} 条") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    phraseListItems.forEach { item ->
+                                        val isLaunch = store.launchIndex == item.id
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(HollerShapes.Control)
+                                                .background(HollerTheme.colors.BgBase.copy(alpha = 0.5f))
+                                                .border(BorderStroke(1.dp, HollerTheme.colors.Stroke), HollerShapes.Control)
+                                                .clickable { editingPhraseItem = item }
+                                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                item.text,
+                                                color = HollerTheme.colors.TextPrimary,
+                                                fontSize = HollerType.Body,
+                                                fontWeight = FontWeight.Normal,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .padding(end = 12.dp),
+                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                CircleIconButton(
+                                                    icon = if (isLaunch) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                                    contentDescription = if (isLaunch) "取消常用快捷语" else "设为常用快捷语",
+                                                    tint = if (isLaunch) Color(0xFFFFB300) else HollerTheme.colors.TextSecondary.copy(alpha = 0.45f),
+                                                    iconSize = 20.dp,
+                                                    onClick = {
+                                                        store.launchIndex = if (isLaunch) -1L else item.id
+                                                        notifyPhrasesUpdated()
+                                                        onHint(if (isLaunch) "已取消常用快捷语" else "已设为常用快捷语：${item.text}")
+                                                    },
+                                                )
+                                                CircleIconButton(
+                                                    icon = Icons.Rounded.Edit,
+                                                    contentDescription = "编辑快捷短语",
+                                                    tint = HollerTheme.colors.TextSecondary,
+                                                    onClick = { editingPhraseItem = item },
+                                                )
+                                                CircleIconButton(
+                                                    icon = Icons.Rounded.Delete,
+                                                    contentDescription = "删除",
+                                                    tint = HollerTheme.colors.DangerText,
+                                                    onClick = {
+                                                        store.remove(item.id)
+                                                        notifyPhrasesUpdated()
+                                                        onHint("已删除快捷语")
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        HollerButton("添加快捷短语", primary = true, modifier = Modifier.weight(1f), onClick = {
+                                            isAddingPhrase = true
+                                        })
+                                        HollerButton("恢复预置常用语料", primary = false, modifier = Modifier.weight(1f), onClick = {
+                                            store.reset()
+                                            notifyPhrasesUpdated()
+                                            onHint("已恢复预置语料")
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    SettingsCategory.TRIGGERS -> {
+                        item {
+                            HollerCard(title = "快捷触发方式", subtitle = "通知栏快捷控制 / 桌面悬浮按钮") {
+                                ToggleRow(
+                                    title = "下拉通知中心快捷卡片",
+                                    desc = "在中控顶栏下滑展开的通知中心常驻快捷控制面板，支持一键播报与录音（注：Android系统机制限制顶栏仅支持下拉抽屉展示通知）",
+                                    checked = notifyQuick,
+                                    onCheckedChange = { want ->
+                                        store.notifyQuickActions = want
+                                        notifyQuick = want
+                                        HollerForegroundService.update(context)
+                                        onHint(if (want) "已开启下拉通知中心快捷卡片" else "已关闭下拉通知中心卡片")
+                                    },
+                                )
+
+                                Spacer(Modifier.height(12.dp))
+
+                                ToggleRow(
+                                    title = "车机常驻悬浮控制",
+                                    desc = "Flyme Auto 2.0 旗舰车规级微晶控制岛：常驻顶栏/贴边收纳/一触即喊",
+                                    checked = floating,
+                                    onCheckedChange = { want ->
+                                        if (!want) {
+                                            store.floatingEnabled = false
+                                            FloatingTalkService.stop(context)
+                                            floating = false
+                                            onHint("悬浮按钮已停止")
+                                        } else if (Settings.canDrawOverlays(context)) {
+                                            store.floatingEnabled = true
+                                            FloatingTalkService.start(context)
+                                            floating = true
+                                            onHint("悬浮按钮已启动")
+                                        } else {
+                                            onHint("请先授予「显示在其他应用上层」权限")
+                                            storagePerm.launch(
+                                                Intent(
+                                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                    Uri.parse("package:${context.packageName}"),
+                                                )
+                                            )
+                                        }
+                                    },
+                                )
+
+                                if (floating) {
+                                    Spacer(Modifier.height(14.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = HollerTheme.colors.Brand,
+                                        border = BorderStroke(1.dp, HollerTheme.colors.Stroke),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(modifier = Modifier.padding(14.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .background(HollerTheme.colors.Accent, CircleShape),
+                                                )
+                                                Text(
+                                                    "贴边灵动悬浮图标",
+                                                    color = HollerTheme.colors.TextPrimary,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(
+                                                "支持全屏自由拖动，松手自动贴边收纳；轻触图标立即展开，支持按住快速喊话与快捷常用语播报，8 秒闲置自动收纳。",
+                                                color = HollerTheme.colors.TextSecondary,
+                                                fontSize = 11.sp,
+                                                lineHeight = 16.sp,
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(Modifier.height(14.dp))
+                                    HollerSlider(
+                                        value = alpha,
+                                        onValueChange = {
+                                            alpha = it
+                                            store.floatingAlpha = it
+                                            FloatingTalkService.refreshAppearance(context)
+                                        },
+                                        range = 0.3f..1f,
+                                        valueLabel = "${(alpha * 100).toInt()}%",
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text("悬浮透明度", color = HollerTheme.colors.TextSecondary, fontSize = HollerType.Caption)
+                                    Spacer(Modifier.height(10.dp))
+                                    HollerSlider(
+                                        value = floatSize,
+                                        onValueChange = {
+                                            floatSize = it
+                                            store.floatingSize = it.toInt()
+                                            FloatingTalkService.refreshAppearance(context)
+                                        },
+                                        range = 44f..80f,
+                                        valueLabel = "${floatSize.toInt()}dp",
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text("悬浮图标基准尺寸", color = HollerTheme.colors.TextSecondary, fontSize = HollerType.Caption)
+                                }
+                            }
+                        }
+
+                        item {
+                            HollerCard(title = "系统与启动行为", subtitle = "开机自启 / 启动自动播报") {
+                                ToggleRow(
+                                    title = "车机点火开机自启",
+                                    desc = "车机通电点火或启动后自动常驻后台与通知栏，随时待命，无需手动点开 App",
+                                    checked = bootAuto,
+                                    onCheckedChange = {
+                                        store.bootAutoStart = it
+                                        bootAuto = it
+                                        onHint(if (it) "已开启车机开机自启" else "已关闭开机自启")
+                                    },
+                                )
+
+                                Spacer(Modifier.height(12.dp))
+
+                                ToggleRow(
+                                    title = "应用启动时自动播报",
+                                    desc = "打开应用后自动播报「★ 标记」的那条快捷语。" +
+                                        "车机上开机对外喊话容易打扰，默认关闭，请按需开启",
+                                    checked = launchAutoPlay,
+                                    onCheckedChange = {
+                                        store.launchAutoPlay = it
+                                        launchAutoPlay = it
+                                        onHint(if (it) "已开启：启动后自动播报一次" else "已关闭自动播报")
+                                    },
+                                )
+                            }
+                        }
+
+                        item {
+                            HollerCard(title = "日志关键词触发", subtitle = "系统事件自动喊话") {
+                                ToggleRow(
+                                    title = "启用日志监听",
+                                    desc = "命中关键词自动播报快捷语，冷却 ${cooldown.toInt()} 秒",
+                                    checked = logcat,
+                                    onCheckedChange = { want ->
+                                        if (want) {
+                                            store.logcatTriggerEnabled = true
+                                            LogcatTriggerService.start(context)
+                                            logcat = true
+                                            onHint(
+                                                if (LogcatTriggerService.hasLogPermission(context))
+                                                    "日志监听已启动（全系统）"
+                                                else "已启动，但仅能读本应用日志，请见下方授权命令"
+                                            )
+                                        } else {
+                                            store.logcatTriggerEnabled = false
+                                            LogcatTriggerService.stop(context)
+                                            logcat = false
+                                            onHint("日志监听已停止")
+                                        }
+                                    },
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                LabelValueRow("触发关键词", keyword)
+                                Spacer(Modifier.height(10.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    listOf("请倒车", "碰撞", "行人", "车道偏离").forEach { k ->
+                                        HollerChip(label = k, selected = keyword == k) {
+                                            keyword = k
+                                            store.logcatKeyword = k
+                                            onHint("关键词已设为「$k」")
+                                        }
+                                    }
+                                    HollerChip(label = "自定义…", selected = false) {
+                                        dialogKind = DialogKind.KEYWORD
+                                    }
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                HollerSlider(
+                                    value = cooldown,
+                                    onValueChange = {
+                                        cooldown = it
+                                        store.logcatCooldownSec = it.toInt()
+                                    },
+                                    range = 3f..60f,
+                                    valueLabel = "${cooldown.toInt()}s",
+                                )
+                                Spacer(Modifier.height(4.dp))
                                 Text(
-                                    label,
-                                    color = if (selected) HollerTheme.colors.AccentText else HollerTheme.colors.TextSecondary,
+                                    "触发冷却（避免一次事件狂播）",
+                                    color = HollerTheme.colors.TextSecondary,
                                     fontSize = HollerType.Caption,
                                 )
+                                Spacer(Modifier.height(12.dp))
+                                val granted = hasLogPerm
+                                LabelValueRow(
+                                    label = "系统日志权限",
+                                    value = if (granted) "已授予" else "未授予（需 adb 一次）",
+                                    valueColor = if (granted) HollerTheme.colors.AccentText else HollerTheme.colors.DangerText,
+                                )
+                                if (!granted) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        LogcatTriggerService.grantCommand(context.packageName),
+                                        color = HollerTheme.colors.TextSecondary,
+                                        fontSize = HollerType.Caption,
+                                        fontFamily = FontFamily.Monospace,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(HollerShapes.Control)
+                                            .background(HollerTheme.colors.BgBase.copy(alpha = 0.6f))
+                                            .padding(10.dp),
+                                    )
+                                }
                             }
+                        }
+
+                        item {
+                            ExternalTriggerSectionCard(
+                                store = store,
+                                allowBroadcast = allowBroadcast,
+                                allowBroadcastText = allowBroadcastText,
+                                onAllowBroadcastChange = { allowBroadcast = it },
+                                onAllowBroadcastTextChange = { allowBroadcastText = it },
+                                onHint = onHint,
+                            )
+                        }
+                    }
+
+                    SettingsCategory.AUDIO -> {
+                        item {
+                            AudioRouteSectionCard(
+                                store = store,
+                                engine = engine,
+                                route = route,
+                                selectedUsage = selectedUsage,
+                                scope = scope,
+                                onClearSelectedUsage = { selectedUsage = -1 },
+                                onReresolve = onReresolve,
+                                onHint = onHint,
+                            )
+                        }
+
+                        item {
+                            UsageSweepSectionCard(
+                                store = store,
+                                selectedUsage = selectedUsage,
+                                scope = scope,
+                                onSelectUsage = { selectedUsage = it },
+                                onReresolve = onReresolve,
+                                onHint = onHint,
+                            )
+                        }
+
+                        item {
+                            DeviceListSectionCard(
+                                store = store,
+                                route = route,
+                                onReresolve = onReresolve,
+                                onHint = onHint,
+                            )
+                        }
+                    }
+
+                    SettingsCategory.ABOUT -> {
+                        item {
+                            AboutSectionCard(
+                                context = context,
+                                engine = engine,
+                                onHint = onHint,
+                            )
                         }
                     }
                 }
             }
         }
+    }
 
-        // ---------------- 快捷语播报参数 ----------------
-        item {
-            HollerCard(title = "快捷语播报参数", subtitle = "TTS 语音生成与防喧扰配置") {
-                HollerSlider(
-                    value = rate,
-                    onValueChange = {
-                        rate = it
-                        store.speechRate = it
-                    },
-                    range = 0.5f..2.0f,
-                    valueLabel = "语速 ${"%.1f".format(rate)}",
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useTwoPane = maxWidth >= 620.dp
+        val selectCategory: (SettingsCategory) -> Unit = { cat ->
+            if (cat != selectedCategory) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                selectedCategory = cat
+            }
+        }
+
+        if (useTwoPane) {
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                SettingsCategorySidebar(
+                    selected = selectedCategory,
+                    phraseCount = phraseListItems.size,
+                    floatingEnabled = floating,
+                    onSelect = selectCategory,
+                    modifier = Modifier
+                        .width(214.dp)
+                        .fillMaxHeight(),
                 )
-                Spacer(Modifier.height(6.dp))
-                HollerSlider(
-                    value = pitch,
-                    onValueChange = {
-                        pitch = it
-                        store.pitch = it
-                    },
-                    range = 0.5f..2.0f,
-                    valueLabel = "音调 ${"%.1f".format(pitch)}",
+                renderCategoryContent(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
                 )
-                Spacer(Modifier.height(14.dp))
-                ToggleRow(
-                    title = "优雅提示前导音（叮咚）",
-                    desc = "播报前先响一声轻柔和弦提示音，更显文明礼貌",
-                    checked = chime,
-                    onCheckedChange = {
-                        chime = it
-                        store.chimeEnabled = it
-                        onHint(if (it) "已开启前导提示音" else "已关闭前导提示音")
-                    },
-                )
-                Spacer(Modifier.height(12.dp))
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column {
-                        Text("自动连播次数", color = HollerTheme.colors.TextPrimary, fontSize = HollerType.Body)
-                        Text("在嘈杂路况下可自动重复 2 次或 3 次", color = HollerTheme.colors.TextSecondary, fontSize = HollerType.Caption)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(1, 2, 3).forEach { count ->
-                            HollerChip(
-                                label = "${count}次",
-                                selected = repeatCount == count,
-                                onClick = {
-                                    repeatCount = count
-                                    store.repeatCount = count
-                                    onHint("已设置自动连播 ${count} 次")
-                                },
-                            )
-                        }
+                    SettingsCategory.entries.forEach { cat ->
+                        HollerChip(
+                            label = cat.title,
+                            selected = selectedCategory == cat,
+                            onClick = { selectCategory(cat) },
+                        )
                     }
                 }
-            }
-        }
-
-        // ---------------- 快捷语库管理 ----------------
-        item {
-            HollerCard(title = "快捷语库管理", subtitle = "共 ${phraseListItems.size} 条") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    phraseListItems.forEach { item ->
-                        val isLaunch = store.launchIndex == item.id
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(HollerShapes.Control)
-                                .background(HollerTheme.colors.BgBase.copy(alpha = 0.5f))
-                                .border(BorderStroke(1.dp, HollerTheme.colors.Stroke), HollerShapes.Control)
-                                .clickable { editingPhraseItem = item }
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                item.text,
-                                color = HollerTheme.colors.TextPrimary,
-                                fontSize = HollerType.Body,
-                                fontWeight = FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 12.dp),
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                CircleIconButton(
-                                    icon = if (isLaunch) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                                    contentDescription = if (isLaunch) "取消常用快捷语" else "设为常用快捷语",
-                                    tint = if (isLaunch) Color(0xFFFFB300) else HollerTheme.colors.TextSecondary.copy(alpha = 0.45f),
-                                    iconSize = 20.dp,
-                                    onClick = {
-                                        store.launchIndex = if (isLaunch) -1L else item.id
-                                        notifyPhrasesUpdated()
-                                        onHint(if (isLaunch) "已取消常用快捷语" else "已设为常用快捷语：${item.text}")
-                                    },
-                                )
-                                CircleIconButton(
-                                    icon = Icons.Rounded.Edit,
-                                    contentDescription = "编辑快捷短语",
-                                    tint = HollerTheme.colors.TextSecondary,
-                                    onClick = { editingPhraseItem = item },
-                                )
-                                CircleIconButton(
-                                    icon = Icons.Rounded.Delete,
-                                    contentDescription = "删除",
-                                    tint = HollerTheme.colors.DangerText,
-                                    onClick = {
-                                        store.remove(item.id)
-                                        notifyPhrasesUpdated()
-                                        onHint("已删除快捷语")
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        HollerButton("添加快捷短语", primary = true, modifier = Modifier.weight(1f), onClick = {
-                            isAddingPhrase = true
-                        })
-                        HollerButton("恢复预置常用语料", primary = false, modifier = Modifier.weight(1f), onClick = {
-                            store.reset()
-                            notifyPhrasesUpdated()
-                            onHint("已恢复预置语料")
-                        })
-                    }
-                }
-            }
-        }
-
-        // ---------------- 快捷触发方式 ----------------
-        item {
-            HollerCard(title = "快捷触发方式", subtitle = "通知栏快捷控制 / 桌面悬浮按钮") {
-                ToggleRow(
-                    title = "下拉通知中心快捷卡片",
-                    desc = "在中控顶栏下滑展开的通知中心常驻快捷控制面板，支持一键播报与录音（注：Android系统机制限制顶栏仅支持下拉抽屉展示通知）",
-                    checked = notifyQuick,
-                    onCheckedChange = { want ->
-                        store.notifyQuickActions = want
-                        notifyQuick = want
-                        HollerForegroundService.update(context)
-                        onHint(if (want) "已开启下拉通知中心快捷卡片" else "已关闭下拉通知中心卡片")
-                    },
-                )
-
-                Spacer(Modifier.height(12.dp))
-
-                ToggleRow(
-                    title = "车机常驻悬浮控制",
-                    desc = "Flyme Auto 2.0 旗舰车规级微晶控制岛：常驻顶栏/贴边收纳/一触即喊",
-                    checked = floating,
-                    onCheckedChange = { want ->
-                        if (!want) {
-                            store.floatingEnabled = false
-                            FloatingTalkService.stop(context)
-                            floating = false
-                            onHint("悬浮按钮已停止")
-                        } else if (Settings.canDrawOverlays(context)) {
-                            store.floatingEnabled = true
-                            FloatingTalkService.start(context)
-                            floating = true
-                            onHint("悬浮按钮已启动")
-                        } else {
-                            onHint("请先授予「显示在其他应用上层」权限")
-                            storagePerm.launch(
-                                Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:${context.packageName}"),
-                                )
-                            )
-                        }
-                    },
-                )
-
-                if (floating) {
-                    Spacer(Modifier.height(14.dp))
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = HollerTheme.colors.Brand,
-                        border = BorderStroke(1.dp, HollerTheme.colors.Stroke),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .background(HollerTheme.colors.Accent, CircleShape),
-                                )
-                                Text(
-                                    "贴边灵动悬浮图标",
-                                    color = HollerTheme.colors.TextPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                "支持全屏自由拖动，松手自动贴边收纳；轻触图标立即展开，支持按住快速喊话与快捷常用语播报，4.5s 智能收纳不遮挡车机界面。",
-                                color = HollerTheme.colors.TextSecondary,
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp,
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-                    HollerSlider(
-                        value = alpha,
-                        onValueChange = {
-                            alpha = it
-                            store.floatingAlpha = it
-                            FloatingTalkService.refreshAppearance(context)
-                        },
-                        range = 0.3f..1f,
-                        valueLabel = "${(alpha * 100).toInt()}%",
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text("悬浮透明度", color = HollerTheme.colors.TextSecondary, fontSize = HollerType.Caption)
-                    Spacer(Modifier.height(10.dp))
-                    HollerSlider(
-                        value = floatSize,
-                        onValueChange = {
-                            floatSize = it
-                            store.floatingSize = it.toInt()
-                            FloatingTalkService.refreshAppearance(context)
-                        },
-                        range = 44f..80f,
-                        valueLabel = "${floatSize.toInt()}dp",
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text("悬浮图标基准尺寸", color = HollerTheme.colors.TextSecondary, fontSize = HollerType.Caption)
-                }
-            }
-        }
-
-        // ---------------- 系统与启动行为 ----------------
-        item {
-            HollerCard(title = "系统与启动行为", subtitle = "开机自启 / 启动自动播报") {
-                ToggleRow(
-                    title = "车机点火开机自启",
-                    desc = "车机通电点火或启动后自动常驻后台与通知栏，随时待命，无需手动点开 App",
-                    checked = bootAuto,
-                    onCheckedChange = {
-                        store.bootAutoStart = it
-                        bootAuto = it
-                        onHint(if (it) "已开启车机开机自启" else "已关闭开机自启")
-                    },
-                )
-
-                Spacer(Modifier.height(12.dp))
-
-                ToggleRow(
-                    title = "应用启动时自动播报",
-                    desc = "打开应用后自动播报「★ 标记」的那条快捷语。" +
-                        "车机上开机对外喊话容易打扰，默认关闭，请按需开启",
-                    checked = launchAutoPlay,
-                    onCheckedChange = {
-                        store.launchAutoPlay = it
-                        launchAutoPlay = it
-                        onHint(if (it) "已开启：启动后自动播报一次" else "已关闭自动播报")
-                    },
+                renderCategoryContent(
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
                 )
             }
-        }
-
-        // ---------------- 日志触发 ----------------
-        item {
-            HollerCard(title = "日志关键词触发", subtitle = "系统事件自动喊话") {
-                ToggleRow(
-                    title = "启用日志监听",
-                    desc = "命中关键词自动播报快捷语，冷却 ${cooldown.toInt()} 秒",
-                    checked = logcat,
-                    onCheckedChange = { want ->
-                        if (want) {
-                            store.logcatTriggerEnabled = true
-                            LogcatTriggerService.start(context)
-                            logcat = true
-                            onHint(
-                                if (LogcatTriggerService.hasLogPermission(context))
-                                    "日志监听已启动（全系统）"
-                                else "已启动，但仅能读本应用日志，请见下方授权命令"
-                            )
-                        } else {
-                            store.logcatTriggerEnabled = false
-                            LogcatTriggerService.stop(context)
-                            logcat = false
-                            onHint("日志监听已停止")
-                        }
-                    },
-                )
-                Spacer(Modifier.height(12.dp))
-                LabelValueRow("触发关键词", keyword)
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("请倒车", "碰撞", "行人", "车道偏离").forEach { k ->
-                        HollerChip(label = k, selected = keyword == k) {
-                            keyword = k
-                            store.logcatKeyword = k
-                            onHint("关键词已设为「$k」")
-                        }
-                    }
-                    HollerChip(label = "自定义…", selected = false) {
-                        dialogKind = DialogKind.KEYWORD
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                HollerSlider(
-                    value = cooldown,
-                    onValueChange = {
-                        cooldown = it
-                        store.logcatCooldownSec = it.toInt()
-                    },
-                    range = 3f..60f,
-                    valueLabel = "${cooldown.toInt()}s",
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "触发冷却（避免一次事件狂播）",
-                    color = HollerTheme.colors.TextSecondary,
-                    fontSize = HollerType.Caption,
-                )
-                Spacer(Modifier.height(12.dp))
-                val granted = hasLogPerm
-                LabelValueRow(
-                    label = "系统日志权限",
-                    value = if (granted) "已授予" else "未授予（需 adb 一次）",
-                    valueColor = if (granted) HollerTheme.colors.AccentText else HollerTheme.colors.DangerText,
-                )
-                if (!granted) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        LogcatTriggerService.grantCommand(context.packageName),
-                        color = HollerTheme.colors.TextSecondary,
-                        fontSize = HollerType.Caption,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(HollerShapes.Control)
-                            .background(HollerTheme.colors.BgBase.copy(alpha = 0.6f))
-                            .padding(10.dp),
-                    )
-                }
-            }
-        }
-
-        // ---------------- 音频路由 / 遍历 / 外部触发 / 设备清单 / 关于 ----------------
-        item {
-            AudioRouteSectionCard(
-                store = store,
-                engine = engine,
-                route = route,
-                selectedUsage = selectedUsage,
-                scope = scope,
-                onClearSelectedUsage = { selectedUsage = -1 },
-                onReresolve = onReresolve,
-                onHint = onHint,
-            )
-        }
-
-        item {
-            UsageSweepSectionCard(
-                store = store,
-                selectedUsage = selectedUsage,
-                scope = scope,
-                onSelectUsage = { selectedUsage = it },
-                onReresolve = onReresolve,
-                onHint = onHint,
-            )
-        }
-
-        item {
-            ExternalTriggerSectionCard(
-                store = store,
-                allowBroadcast = allowBroadcast,
-                allowBroadcastText = allowBroadcastText,
-                onAllowBroadcastChange = { allowBroadcast = it },
-                onAllowBroadcastTextChange = { allowBroadcastText = it },
-                onHint = onHint,
-            )
-        }
-
-        item {
-            DeviceListSectionCard(
-                store = store,
-                route = route,
-                onReresolve = onReresolve,
-                onHint = onHint,
-            )
-        }
-
-        item {
-            AboutSectionCard(
-                context = context,
-                engine = engine,
-                onHint = onHint,
-            )
         }
     }
 
@@ -741,6 +835,101 @@ private fun SettingsPage(
 }
 
 @Composable
+private fun SettingsCategorySidebar(
+    selected: SettingsCategory,
+    phraseCount: Int,
+    floatingEnabled: Boolean,
+    onSelect: (SettingsCategory) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(HollerShapes.Card)
+            .background(HollerTheme.colors.Brand)
+            .border(BorderStroke(1.dp, HollerTheme.colors.Stroke), HollerShapes.Card)
+            .verticalScroll(rememberScrollState())
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        SettingsCategory.entries.forEach { cat ->
+            val isSelected = cat == selected
+            val itemBg by animateColorAsState(
+                targetValue = if (isSelected) HollerTheme.colors.BrandElevated else Color.Transparent,
+                animationSpec = tween(160),
+                label = "settingsNavBg",
+            )
+            val itemBorder by animateColorAsState(
+                targetValue = if (isSelected) HollerTheme.colors.Accent.copy(alpha = 0.55f) else Color.Transparent,
+                animationSpec = tween(160),
+                label = "settingsNavBorder",
+            )
+            val subtitle = when (cat) {
+                SettingsCategory.PHRASES -> "共 $phraseCount 条短语"
+                SettingsCategory.TRIGGERS -> if (floatingEnabled) "悬浮窗运行中" else cat.subtitle
+                else -> cat.subtitle
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(itemBg)
+                    .border(BorderStroke(1.dp, itemBorder), RoundedCornerShape(16.dp))
+                    .clickable { onSelect(cat) }
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (isSelected) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.5.dp)
+                            .height(24.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(HollerTheme.colors.Accent),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isSelected) HollerTheme.colors.Accent.copy(alpha = 0.16f)
+                            else HollerTheme.colors.BrandElevated,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = cat.icon,
+                        contentDescription = cat.title,
+                        tint = if (isSelected) HollerTheme.colors.AccentText else HollerTheme.colors.TextSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = cat.title,
+                        color = HollerTheme.colors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        color = if (isSelected) HollerTheme.colors.AccentText else HollerTheme.colors.TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun CircleIconButton(
     icon: ImageVector,
     contentDescription: String,
@@ -781,7 +970,7 @@ internal fun MiniAction(
         else -> HollerTheme.colors.BgBase.copy(alpha = 0.5f)
     }
     val fg = when {
-        primary -> Color(0xFF06231B)
+        primary -> HollerTheme.colors.OnAccent
         active -> HollerTheme.colors.AccentText
         danger -> HollerTheme.colors.DangerText
         else -> HollerTheme.colors.TextPrimary

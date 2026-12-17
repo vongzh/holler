@@ -30,9 +30,22 @@ fun AudioEqualizerBars(
     level: Int,
     isRecording: Boolean,
     modifier: Modifier = Modifier,
+    animate: Boolean = true,
 ) {
+    if (!animate) {
+        EqualizerBarsCanvas(
+            color = color,
+            phase1 = 0f,
+            phase2 = 0f,
+            phase3 = 0f,
+            normalizedLevel = 0f,
+            modifier = modifier,
+        )
+        return
+    }
+
     val infiniteTransition = rememberInfiniteTransition(label = "eqWaves")
-    
+
     val phase1 by infiniteTransition.animateFloat(
         initialValue = 0.25f,
         targetValue = 0.95f,
@@ -63,29 +76,49 @@ fun AudioEqualizerBars(
 
     val normalizedLevel = (level / 100f).coerceIn(0.08f, 1f)
 
+    EqualizerBarsCanvas(
+        color = color,
+        phase1 = phase1,
+        phase2 = phase2,
+        phase3 = phase3,
+        normalizedLevel = normalizedLevel,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun EqualizerBarsCanvas(
+    color: Color,
+    phase1: Float,
+    phase2: Float,
+    phase3: Float,
+    normalizedLevel: Float,
+    modifier: Modifier = Modifier,
+) {
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val barCount = 5
-            val barWidth = 6.dp.toPx()
+            val barWidth = (size.width / (barCount * 1.8f)).coerceIn(2.dp.toPx(), 6.dp.toPx())
             val totalSpacing = size.width - (barCount * barWidth)
-            val gap = (totalSpacing / (barCount - 1)).coerceAtLeast(3.dp.toPx())
+            val gap = (totalSpacing / (barCount - 1)).coerceAtLeast(1.5.dp.toPx())
             val maxBarHeight = size.height
-            val minBarHeight = (size.height * 0.20f).coerceAtLeast(6.dp.toPx())
+            val minBarHeight = (size.height * 0.22f).coerceIn(2.5.dp.toPx(), 6.dp.toPx())
 
             // 5 根柱子的高度权重乘数，形成自然的中间高、两边低曲线
             val heightMultipliers = floatArrayOf(
-                (0.35f + phase3 * 0.45f * normalizedLevel),
-                (0.55f + phase1 * 0.45f * normalizedLevel),
-                (0.70f + phase2 * 0.30f * normalizedLevel),
-                (0.55f + phase3 * 0.45f * normalizedLevel),
-                (0.35f + phase1 * 0.45f * normalizedLevel)
+                0.35f * normalizedLevel + phase3 * 0.45f * normalizedLevel,
+                0.55f * normalizedLevel + phase1 * 0.45f * normalizedLevel,
+                0.70f * normalizedLevel + phase2 * 0.30f * normalizedLevel,
+                0.55f * normalizedLevel + phase3 * 0.45f * normalizedLevel,
+                0.35f * normalizedLevel + phase1 * 0.45f * normalizedLevel,
             )
 
             for (i in 0 until barCount) {
-                val h = (minBarHeight + (maxBarHeight - minBarHeight) * heightMultipliers[i]).coerceIn(minBarHeight, maxBarHeight)
+                val h = (minBarHeight + (maxBarHeight - minBarHeight) * heightMultipliers[i])
+                    .coerceIn(minBarHeight, maxBarHeight)
                 val left = i * (barWidth + gap)
                 val top = (size.height - h) / 2f
-                
+
                 // 实体立体胶囊条柱
                 drawRoundRect(
                     color = color,

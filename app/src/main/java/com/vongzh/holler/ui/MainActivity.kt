@@ -19,8 +19,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -122,8 +125,6 @@ fun HollerApp() {
     val route by engine.routeFlow.collectAsState()
     var level by remember { mutableIntStateOf(0) }
     var elapsed by remember { mutableFloatStateOf(0f) }
-    var playingElapsed by remember { mutableFloatStateOf(0f) }
-    var playingDuration by remember { mutableFloatStateOf(1f) }
     val defaultHint = "车载喊话系统已就绪"
     var hint by remember { mutableStateOf(defaultHint) }
 
@@ -313,19 +314,14 @@ fun HollerApp() {
                 elapsed = 0f
             }
             HollerEngine.Stage.PLAYING -> {
-                playingDuration = engine.currentPlayDurationSeconds
-                val startPlayTime = System.currentTimeMillis()
                 while (engine.isPlaying) {
-                    playingElapsed = (System.currentTimeMillis() - startPlayTime) / 1000f
                     level = engine.peakLevel
                     delay(35)
                 }
-                playingElapsed = 0f
             }
             else -> {
                 level = 0
                 elapsed = 0f
-                playingElapsed = 0f
             }
         }
     }
@@ -354,65 +350,6 @@ fun HollerApp() {
             val isDefaultIdle = !active && !playing && !isCancelling && hint == defaultHint
             val showTopPill = !isDefaultIdle && !active && !isCancelling
             val greenFade = 1f - cancelProgress * cancelProgress
-
-            TopConsoleBar(
-                showTopPill = showTopPill,
-                playing = playing,
-                hint = hint,
-                deviceName = route?.device?.productName?.toString(),
-                onToggleDeviceSelector = { showDeviceSelector = !showDeviceSelector },
-            )
-
-            VerticalVolumeBar(
-                volume = volumeFraction,
-                onVolumeChange = {
-                    volumeFraction = it
-                    store.outputVolume = it
-                },
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 26.dp),
-            )
-
-            PushToTalkCenter(
-                level = level,
-                elapsed = elapsed,
-                active = active,
-                playing = playing,
-                urgent = urgent,
-                isCancelling = isCancelling,
-                greenFade = greenFade,
-                hasMicPermission = { hasMic(context) },
-                onRequestMicPermission = { micPerm.launch(Manifest.permission.RECORD_AUDIO) },
-                onStartTalk = {
-                    val started = engine.startRecording()
-                    if (started) hint = "正在喊话…松开发送"
-                    started
-                },
-                onCancelProgress = { cancelProgress = it },
-                onCancellingChanged = { now ->
-                    isCancelling = now
-                    hint = if (now) "松开手指，取消喊话" else "正在喊话…松开发送"
-                },
-                onCancelRelease = {
-                    engine.cancelRecording()
-                    hint = "已取消喊话"
-                },
-                onCommitRelease = {
-                    if (engine.isRecording) {
-                        hint = "正在发送至车外喇叭…"
-                        scope.launch {
-                            val n = engine.stopAndPlay()
-                            hint = if (n > 0) "已完成车外播报" else "录音太短"
-                        }
-                    }
-                },
-                onGestureReset = {
-                    isCancelling = false
-                    cancelProgress = 0f
-                },
-                onStartFailed = { hint = "录音启动失败" },
-            )
 
             val glassDark = HollerTheme.colors.BgBase.luminance() < 0.5f
             val dockGlass = GlassStyle(
@@ -457,72 +394,138 @@ fun HollerApp() {
                 )
             }
 
-            BottomActionDock(
-                active = active,
-                voiceEffect = voiceEffect,
-                showVoiceSheet = showVoiceSheet,
-                showPhrase = showPhrase,
-                showSoundFxSheet = showSoundFxSheet,
-                showMusicSheet = showMusicSheet,
-                isMediaPlaying = isMediaPlaying,
-                currentTrackTitle = currentTrack?.title,
-                dockGlass = dockGlass,
-                onVoiceItemCenterChanged = { voiceItemCenterPx = it },
-                onToggleVoice = {
-                    showPhrase = false
-                    showSoundFxSheet = false
-                    showMusicSheet = false
-                    showVoiceSheet = !showVoiceSheet
-                },
-                onTogglePhrase = {
-                    showVoiceSheet = false
-                    showSoundFxSheet = false
-                    showMusicSheet = false
-                    showPhrase = !showPhrase
-                },
-                onToggleSoundFx = {
-                    showVoiceSheet = false
-                    showPhrase = false
-                    showMusicSheet = false
-                    showSoundFxSheet = !showSoundFxSheet
-                },
-                onToggleMusic = {
-                    showVoiceSheet = false
-                    showPhrase = false
-                    showSoundFxSheet = false
-                    showMusicSheet = !showMusicSheet
-                },
-                onToggleMediaPlayPause = { mediaEngine.togglePlayPause() },
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
+            ) {
+                TopConsoleBar(
+                    showTopPill = showTopPill,
+                    playing = playing,
+                    hint = hint,
+                    deviceName = route?.device?.productName?.toString(),
+                    onToggleDeviceSelector = { showDeviceSelector = !showDeviceSelector },
+                )
 
-            VoiceEffectSheet(
-                visible = showVoiceSheet,
-                voiceEffect = voiceEffect,
-                bubbleAnchorX = bubbleAnchorX,
-                bubbleOriginX = bubbleOriginX,
-                glassDark = glassDark,
-                bubbleGlass = bubbleGlass,
-                onBoundsChanged = { leftPx, widthPx ->
-                    bubbleLeftPx = leftPx
-                    bubbleWidthPx = widthPx
-                },
-                onSelectEffect = { effect ->
-                    voiceEffect = effect
-                    store.voiceEffect = effect
-                    engine.setVoiceEffect(effect)
-                    pushEngineConfig()
-                    showVoiceSheet = false
-                    hint = "已切换为：${effect.label}（${effect.desc}）"
-                },
-            )
+                VerticalVolumeBar(
+                    volume = volumeFraction,
+                    onVolumeChange = {
+                        volumeFraction = it
+                        store.outputVolume = it
+                    },
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 26.dp),
+                )
 
-            SettingsGearButton(
-                active = active,
-                onClick = {
-                    showVoiceSheet = false
-                    showSettings = true
-                },
-            )
+                PushToTalkCenter(
+                    level = level,
+                    elapsed = elapsed,
+                    active = active,
+                    playing = playing,
+                    urgent = urgent,
+                    isCancelling = isCancelling,
+                    cancelProgress = cancelProgress,
+                    greenFade = greenFade,
+                    hasMicPermission = { hasMic(context) },
+                    onRequestMicPermission = { micPerm.launch(Manifest.permission.RECORD_AUDIO) },
+                    onStartTalk = {
+                        val started = engine.startRecording()
+                        if (started) hint = "正在喊话…松开发送"
+                        started
+                    },
+                    onCancelProgress = { cancelProgress = it },
+                    onCancellingChanged = { now ->
+                        isCancelling = now
+                        hint = if (now) "松开手指，取消喊话" else "正在喊话…松开发送"
+                    },
+                    onCancelRelease = {
+                        engine.cancelRecording()
+                        hint = "已取消喊话"
+                    },
+                    onCommitRelease = {
+                        if (engine.isRecording) {
+                            hint = "正在发送至车外喇叭…"
+                            scope.launch {
+                                val n = engine.stopAndPlay()
+                                hint = if (n > 0) "已完成车外播报" else "录音太短"
+                            }
+                        }
+                    },
+                    onGestureReset = {
+                        isCancelling = false
+                        cancelProgress = 0f
+                    },
+                    onStartFailed = { hint = "录音启动失败" },
+                )
+
+                BottomActionDock(
+                    active = active,
+                    voiceEffect = voiceEffect,
+                    showVoiceSheet = showVoiceSheet,
+                    showPhrase = showPhrase,
+                    showSoundFxSheet = showSoundFxSheet,
+                    showMusicSheet = showMusicSheet,
+                    isMediaPlaying = isMediaPlaying,
+                    currentTrackTitle = currentTrack?.title,
+                    dockGlass = dockGlass,
+                    onVoiceItemCenterChanged = { voiceItemCenterPx = it },
+                    onToggleVoice = {
+                        showPhrase = false
+                        showSoundFxSheet = false
+                        showMusicSheet = false
+                        showVoiceSheet = !showVoiceSheet
+                    },
+                    onTogglePhrase = {
+                        showVoiceSheet = false
+                        showSoundFxSheet = false
+                        showMusicSheet = false
+                        showPhrase = !showPhrase
+                    },
+                    onToggleSoundFx = {
+                        showVoiceSheet = false
+                        showPhrase = false
+                        showMusicSheet = false
+                        showSoundFxSheet = !showSoundFxSheet
+                    },
+                    onToggleMusic = {
+                        showVoiceSheet = false
+                        showPhrase = false
+                        showSoundFxSheet = false
+                        showMusicSheet = !showMusicSheet
+                    },
+                    onToggleMediaPlayPause = { mediaEngine.togglePlayPause() },
+                )
+
+                VoiceEffectSheet(
+                    visible = showVoiceSheet,
+                    voiceEffect = voiceEffect,
+                    bubbleAnchorX = bubbleAnchorX,
+                    bubbleOriginX = bubbleOriginX,
+                    glassDark = glassDark,
+                    bubbleGlass = bubbleGlass,
+                    onBoundsChanged = { leftPx, widthPx ->
+                        bubbleLeftPx = leftPx
+                        bubbleWidthPx = widthPx
+                    },
+                    onSelectEffect = { effect ->
+                        voiceEffect = effect
+                        store.voiceEffect = effect
+                        engine.setVoiceEffect(effect)
+                        pushEngineConfig()
+                        showVoiceSheet = false
+                        hint = "已切换为：${effect.label}（${effect.desc}）"
+                    },
+                )
+
+                SettingsGearButton(
+                    active = active,
+                    onClick = {
+                        showVoiceSheet = false
+                        showSettings = true
+                    },
+                )
+            }
 
             PhraseSheet(
                 visible = showPhrase,
@@ -622,19 +625,19 @@ fun HollerApp() {
                     showSettings = true
                 },
             )
-        }
 
-        SettingsDialog(
-            visible = showSettings,
-            context = context,
-            store = store,
-            engine = engine,
-            route = route,
-            onReresolve = { refreshRouting() },
-            onPhrasesChanged = { phraseList = store.items() },
-            onHint = { hint = it },
-            onDismiss = { showSettings = false },
-        )
+            SettingsDialog(
+                visible = showSettings,
+                context = context,
+                store = store,
+                engine = engine,
+                route = route,
+                onReresolve = { refreshRouting() },
+                onPhrasesChanged = { phraseList = store.items() },
+                onHint = { hint = it },
+                onDismiss = { showSettings = false },
+            )
+        }
     }
 }
 

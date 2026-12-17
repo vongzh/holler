@@ -1,8 +1,9 @@
 package com.vongzh.holler.ui
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,7 +25,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -128,6 +132,12 @@ fun HollerSwitch(
 ) {
     val currentChecked by rememberUpdatedState(checked)
     val currentOnCheckedChange by rememberUpdatedState(onCheckedChange)
+    var pressed by remember { mutableStateOf(false) }
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 700f),
+        label = "switchPress",
+    )
     val trackColor by animateColorAsState(
         targetValue = if (checked) HollerTheme.colors.Accent else HollerTheme.colors.Stroke.copy(alpha = 0.5f),
         label = "switchTrack",
@@ -144,6 +154,7 @@ fun HollerSwitch(
 
     Box(
         modifier = modifier
+            .scale(pressScale)
             .size(width = 52.dp, height = 30.dp)
             .clip(RoundedCornerShape(15.dp))
             .background(
@@ -157,7 +168,16 @@ fun HollerSwitch(
                 RoundedCornerShape(15.dp)
             )
             .pointerInput(enabled) {
-                if (enabled) detectTapGestures { currentOnCheckedChange(!currentChecked) }
+                if (enabled) {
+                    detectTapGestures(
+                        onPress = {
+                            pressed = true
+                            tryAwaitRelease()
+                            pressed = false
+                        },
+                        onTap = { currentOnCheckedChange(!currentChecked) },
+                    )
+                }
             },
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -344,21 +364,41 @@ fun HollerChip(
     onClick: () -> Unit,
 ) {
     val currentOnClick by rememberUpdatedState(onClick)
+    var pressed by remember { mutableStateOf(false) }
     val border by animateColorAsState(
         targetValue = if (selected) HollerTheme.colors.Accent else HollerTheme.colors.Stroke,
         label = "chipBorder",
     )
+    val bg by animateColorAsState(
+        targetValue = if (selected) HollerTheme.colors.AccentSoft else Color.Transparent,
+        animationSpec = tween(160),
+        label = "chipBg",
+    )
     val scale by animateFloatAsState(
-        targetValue = if (selected) 1f else 0.97f,
+        targetValue = when {
+            pressed -> 0.94f
+            selected -> 1f
+            else -> 0.97f
+        },
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 700f),
         label = "chipScale",
     )
     Box(
         modifier = modifier
             .scale(scale)
             .clip(HollerShapes.Control)
-            .background(if (selected) HollerTheme.colors.AccentSoft else Color.Transparent)
+            .background(bg)
             .border(BorderStroke(1.dp, border), HollerShapes.Control)
-            .pointerInput(Unit) { detectTapGestures { currentOnClick() } }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        pressed = true
+                        tryAwaitRelease()
+                        pressed = false
+                    },
+                    onTap = { currentOnClick() },
+                )
+            }
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -390,10 +430,17 @@ fun HollerButton(
     enabled: Boolean = true,
 ) {
     val currentOnClick by rememberUpdatedState(onClick)
+    var pressed by remember { mutableStateOf(false) }
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 700f),
+        label = "buttonPressScale",
+    )
     val accent = if (danger) HollerTheme.colors.Danger else HollerTheme.colors.Accent
     val bg = when {
         !enabled -> HollerTheme.colors.Stroke.copy(alpha = 0.3f)
-        primary -> accent
+        primary -> if (pressed) accent.copy(alpha = 0.85f) else accent
+        pressed -> accent.copy(alpha = 0.12f)
         else -> Color.Transparent
     }
     val fg = when {
@@ -404,6 +451,7 @@ fun HollerButton(
     }
     Box(
         modifier = modifier
+            .scale(pressScale)
             .clip(HollerShapes.Button)
             .background(bg)
             .then(
@@ -411,7 +459,16 @@ fun HollerButton(
                 else Modifier.border(BorderStroke(1.dp, accent.copy(alpha = 0.7f)), HollerShapes.Button)
             )
             .pointerInput(enabled) {
-                if (enabled) detectTapGestures { currentOnClick() }
+                if (enabled) {
+                    detectTapGestures(
+                        onPress = {
+                            pressed = true
+                            tryAwaitRelease()
+                            pressed = false
+                        },
+                        onTap = { currentOnClick() },
+                    )
+                }
             }
             .padding(horizontal = 20.dp, vertical = 13.dp),
         contentAlignment = Alignment.Center,

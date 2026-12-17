@@ -1,17 +1,17 @@
 package com.vongzh.holler.ui
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,7 +45,12 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,8 +59,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -94,23 +101,25 @@ fun ExteriorMusicSheet(
         onDismiss = onDismiss,
         modifier = modifier,
         cardModifier = Modifier
-            .widthIn(min = 840.dp, max = 1040.dp)
+            .widthIn(max = 1040.dp)
             .fillMaxWidth(0.92f)
-            .heightIn(min = 520.dp, max = 660.dp)
+            .heightIn(max = 660.dp)
             .fillMaxHeight(0.90f),
     ) {
-        val vinylAngle = if (isPlaying) {
-            val vinylTransition = rememberInfiniteTransition(label = "vinyl_rot")
-            val angle by vinylTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = 360f,
-                animationSpec = infiniteRepeatable(tween(8000, easing = LinearEasing), RepeatMode.Restart),
-                label = "vinyl_angle",
-            )
-            angle
-        } else {
-            0f
+        val vinylRotation = remember { Animatable(0f) }
+        LaunchedEffect(isPlaying, visible) {
+            if (isPlaying && visible) {
+                while (true) {
+                    val start = vinylRotation.value % 360f
+                    vinylRotation.snapTo(start)
+                    vinylRotation.animateTo(
+                        targetValue = start + 360f,
+                        animationSpec = tween(durationMillis = 8000, easing = LinearEasing),
+                    )
+                }
+            }
         }
+        val vinylAngle = vinylRotation.value
 
         Column(
             modifier = Modifier.weight(1f),
@@ -204,15 +213,26 @@ fun ExteriorMusicSheet(
                                 Canvas(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .rotate(if (isPlaying) vinylAngle else 0f)
+                                        .rotate(vinylAngle)
                                 ) {
                                     val c = Offset(size.width / 2f, size.height / 2f)
+                                    val r = size.width / 2f
                                     listOf(0.35f, 0.50f, 0.65f, 0.80f).forEach { frac ->
                                         drawCircle(
                                             color = Color.White.copy(alpha = 0.08f),
-                                            radius = (size.width / 2f) * frac,
+                                            radius = r * frac,
                                             center = c,
-                                            style = Stroke(width = 1f)
+                                            style = Stroke(width = 1.dp.toPx())
+                                        )
+                                    }
+                                    // 对角高光弧线，让黑胶旋转动效清晰可见
+                                    listOf(-35f, 145f).forEach { startDeg ->
+                                        drawArc(
+                                            color = Color.White.copy(alpha = 0.16f),
+                                            startAngle = startDeg,
+                                            sweepAngle = 42f,
+                                            useCenter = false,
+                                            style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round),
                                         )
                                     }
                                 }
@@ -251,36 +271,78 @@ fun ExteriorMusicSheet(
                                 )
                             }
 
-                            // 播放进度指示
+                            // 可交互播放进度条（支持点按与拖拽定位）
+                            var isSeeking by remember { mutableStateOf(false) }
+                            var seekFraction by remember { mutableFloatStateOf(0f) }
+                            val rawFraction = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                            val smoothFraction by animateFloatAsState(
+                                targetValue = rawFraction,
+                                animationSpec = tween(durationMillis = 220, easing = LinearEasing),
+                                label = "musicProgress",
+                            )
+                            val displayFraction = if (isSeeking) seekFraction else smoothFraction
+                            val displayPosMs = if (isSeeking) (seekFraction * durationMs).toLong() else positionMs
+
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                val progressFrac = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(HollerTheme.colors.BrandElevated)
+                                        .height(22.dp)
+                                        .pointerInput(durationMs) {
+                                            if (durationMs <= 0L) return@pointerInput
+                                            detectTapGestures { off ->
+                                                val frac = (off.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                                mediaEngine.seekTo((frac * durationMs).toLong())
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        }
+                                        .pointerInput(durationMs) {
+                                            if (durationMs <= 0L) return@pointerInput
+                                            detectHorizontalDragGestures(
+                                                onDragStart = { off ->
+                                                    isSeeking = true
+                                                    seekFraction = (off.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                                },
+                                                onDragEnd = {
+                                                    mediaEngine.seekTo((seekFraction * durationMs).toLong())
+                                                    isSeeking = false
+                                                },
+                                                onDragCancel = {
+                                                    isSeeking = false
+                                                },
+                                            ) { change, _ ->
+                                                seekFraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                            }
+                                        },
+                                    contentAlignment = Alignment.CenterStart,
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .fillMaxWidth(fraction = progressFrac)
-                                            .fillMaxHeight()
+                                            .fillMaxWidth()
+                                            .height(6.dp)
                                             .clip(RoundedCornerShape(3.dp))
-                                            .background(HollerTheme.colors.Accent)
-                                    )
+                                            .background(HollerTheme.colors.BrandElevated)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(fraction = displayFraction)
+                                                .fillMaxHeight()
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .background(HollerTheme.colors.Accent)
+                                        )
+                                    }
                                 }
-                                Spacer(Modifier.height(4.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    val posSec = positionMs / 1000
+                                    val posSec = displayPosMs / 1000
                                     val durSec = durationMs / 1000
                                     Text(
                                         String.format("%02d:%02d", posSec / 60, posSec % 60),
                                         fontSize = 10.5.sp,
                                         fontFamily = FontFamily.Monospace,
-                                        color = HollerTheme.colors.TextSecondary
+                                        color = if (isSeeking) HollerTheme.colors.AccentText else HollerTheme.colors.TextSecondary
                                     )
                                     Text(
                                         String.format("%02d:%02d", durSec / 60, durSec % 60),

@@ -75,8 +75,8 @@ fun PhraseSheet(
         onDismiss = onDismiss,
         cardModifier = Modifier
             .widthIn(max = 620.dp)
-            .fillMaxWidth(0.85f),
-        shadowElevation = 0.dp,
+            .fillMaxWidth(0.88f),
+        shadowElevation = 24.dp,
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 22.dp),
         useImePadding = true,
         enter = scaleIn(initialScale = 0.92f, animationSpec = tween(240, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
@@ -252,7 +252,7 @@ fun PhraseSheet(
                 Icon(
                     imageVector = Icons.Rounded.Add,
                     contentDescription = "添加",
-                    tint = if (canAdd) Color.White else HollerTheme.colors.TextSecondary.copy(alpha = 0.45f),
+                    tint = if (canAdd) HollerTheme.colors.OnAccent else HollerTheme.colors.TextSecondary.copy(alpha = 0.45f),
                     modifier = Modifier.size(24.dp),
                 )
             }

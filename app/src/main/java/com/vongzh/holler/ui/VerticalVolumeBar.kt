@@ -155,7 +155,7 @@ fun VerticalVolumeBar(
         volume <= 0.005f -> HollerTheme.colors.TextSecondary.copy(alpha = 0.35f)
         volume <= 0.50f -> HollerTheme.colors.Accent
         volume <= 0.80f -> Color(0xFFFFB300) // 暖金响度提醒
-        else -> Color(0xFFFF4D4F)            // 警示红
+        else -> HollerTheme.colors.Danger
     }
     val animatedTierColor by animateColorAsState(
         targetValue = tierColor,
@@ -305,6 +305,7 @@ fun VerticalVolumeBar(
                 .border(1.dp, borderBrush, HollerShapes.Capsule)
         ) {
             // 1. 底层 Canvas：绘制精密刻度标尺、液态充能填充柱、液面微晶高光线与静音微圆点
+            val dangerColor = HollerTheme.colors.Danger
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
@@ -387,7 +388,7 @@ fun VerticalVolumeBar(
                         val dotRadius = (w * 0.28f).coerceIn(2.5.dp.toPx(), 4.dp.toPx())
                         val dotCenterY = h - (w / 2f).coerceAtLeast(6.dp.toPx())
                         drawCircle(
-                            color = Color(0xFFFF5252).copy(alpha = 0.85f * muteDotAlpha),
+                            color = dangerColor.copy(alpha = 0.85f * muteDotAlpha),
                             radius = dotRadius,
                             center = Offset(w / 2f, dotCenterY)
                         )
@@ -437,8 +438,8 @@ fun VerticalVolumeBar(
                 }
 
                 val targetIconColor = when {
-                    isMuted -> if (isDarkTheme) Color(0xFFFF5252) else Color(0xFFD32F2F)
-                    isIconSubmerged -> HollerTheme.colors.OnAccent
+                    isMuted -> HollerTheme.colors.DangerText
+                    isIconSubmerged -> if (volume > 0.80f) Color.White else HollerTheme.colors.OnAccent
                     else -> HollerTheme.colors.TextPrimary
                 }
                 val animatedIconColor by animateColorAsState(

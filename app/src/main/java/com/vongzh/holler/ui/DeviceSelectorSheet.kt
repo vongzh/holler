@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -77,8 +78,9 @@ fun DeviceSelectorSheet(
         contentPadding = PaddingValues(horizontal = 22.dp, vertical = 20.dp),
         cardModifier = Modifier
             .padding(end = 24.dp, top = 62.dp)
-            .width(460.dp)
-            .heightIn(min = 400.dp, max = 560.dp),
+            .widthIn(max = 460.dp)
+            .fillMaxWidth(0.90f)
+            .heightIn(max = 560.dp),
         enter = scaleIn(
             initialScale = 0.35f,
             transformOrigin = TransformOrigin(pivotFractionX = 0.85f, pivotFractionY = 0f),

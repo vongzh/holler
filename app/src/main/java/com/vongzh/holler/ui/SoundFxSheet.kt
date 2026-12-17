@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -76,9 +77,9 @@ fun SoundFxSheet(
         onDismiss = onDismiss,
         modifier = modifier,
         cardModifier = Modifier
-            .widthIn(min = 760.dp, max = 920.dp)
-            .fillMaxWidth(0.88f)
-            .heightIn(min = 480.dp, max = 620.dp)
+            .widthIn(max = 920.dp)
+            .fillMaxWidth(0.90f)
+            .heightIn(max = 620.dp)
             .fillMaxHeight(0.86f),
     ) {
         Column(
@@ -92,75 +93,80 @@ fun SoundFxSheet(
                 icon = Icons.AutoMirrored.Rounded.VolumeUp,
             )
 
-            LazyColumn(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(SoundFxKind.entries.chunked(2)) { rowPair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        rowPair.forEach { fx ->
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(HollerTheme.colors.Brand)
-                                    .border(
-                                        BorderStroke(1.dp, HollerTheme.colors.Stroke.copy(alpha = 0.8f)),
-                                        RoundedCornerShape(18.dp),
-                                    )
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onPlayEffect(fx)
-                                    }
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Box(
+                val cols = if (maxWidth < 520.dp) 1 else 2
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(SoundFxKind.entries.chunked(cols)) { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            rowItems.forEach { fx ->
+                                Row(
                                     modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(CircleShape)
-                                        .background(HollerTheme.colors.BrandElevated),
-                                    contentAlignment = Alignment.Center,
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(HollerTheme.colors.Brand)
+                                        .border(
+                                            BorderStroke(1.dp, HollerTheme.colors.Stroke.copy(alpha = 0.8f)),
+                                            RoundedCornerShape(18.dp),
+                                        )
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onPlayEffect(fx)
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(CircleShape)
+                                            .background(HollerTheme.colors.BrandElevated),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = fx.icon,
+                                            contentDescription = fx.title,
+                                            tint = HollerTheme.colors.TextPrimary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = fx.title,
+                                            color = HollerTheme.colors.TextPrimary,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(
+                                            text = fx.desc,
+                                            color = HollerTheme.colors.TextSecondary,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                     Icon(
-                                        imageVector = fx.icon,
-                                        contentDescription = fx.title,
-                                        tint = HollerTheme.colors.TextPrimary,
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = "播放",
+                                        tint = HollerTheme.colors.AccentText,
                                         modifier = Modifier.size(20.dp),
                                     )
                                 }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = fx.title,
-                                        color = HollerTheme.colors.TextPrimary,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    Spacer(Modifier.height(3.dp))
-                                    Text(
-                                        text = fx.desc,
-                                        color = HollerTheme.colors.TextSecondary,
-                                        fontSize = 11.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = "播放",
-                                    tint = HollerTheme.colors.AccentText,
-                                    modifier = Modifier.size(20.dp),
-                                )
                             }
-                        }
-                        if (rowPair.size == 1) {
-                            Spacer(Modifier.weight(1f))
+                            if (cols == 2 && rowItems.size == 1) {
+                                Spacer(Modifier.weight(1f))
+                            }
                         }
                     }
                 }

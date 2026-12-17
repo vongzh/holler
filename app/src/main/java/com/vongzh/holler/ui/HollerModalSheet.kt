@@ -22,11 +22,14 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -61,6 +64,8 @@ fun HollerModalSheet(
     alignment: Alignment = Alignment.Center,
     cornerRadius: Dp = 28.dp,
     shadowElevation: Dp = 24.dp,
+    containerColor: Color = HollerTheme.colors.BrandElevated,
+    scrimColor: Color = Color.Transparent,
     contentPadding: PaddingValues = PaddingValues(horizontal = 26.dp, vertical = 22.dp),
     useImePadding: Boolean = false,
     enter: EnterTransition = scaleIn(
@@ -76,13 +81,15 @@ fun HollerModalSheet(
     val shape = RoundedCornerShape(cornerRadius)
     AnimatedVisibility(
         visible = visible,
-        enter = enter,
-        exit = exit,
+        enter = fadeIn(tween(180)),
+        exit = fadeOut(tween(150)),
         modifier = modifier.fillMaxSize(),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (scrimColor.alpha > 0f) Modifier.background(scrimColor) else Modifier)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .then(if (useImePadding) Modifier.imePadding() else Modifier)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -92,6 +99,7 @@ fun HollerModalSheet(
         ) {
             Box(
                 modifier = cardModifier
+                    .animateEnterExit(enter = enter, exit = exit)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -109,7 +117,7 @@ fun HollerModalSheet(
                         }
                     )
                     .clip(shape)
-                    .background(HollerTheme.colors.BrandElevated)
+                    .background(containerColor)
                     .border(BorderStroke(1.dp, HollerTheme.colors.Stroke), shape)
                     .padding(contentPadding),
             ) {

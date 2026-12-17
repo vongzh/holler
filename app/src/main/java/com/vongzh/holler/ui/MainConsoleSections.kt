@@ -1,6 +1,8 @@
 package com.vongzh.holler.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -11,8 +13,11 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -73,6 +78,8 @@ import com.vongzh.holler.audio.dsp.VoiceEffect
 import com.vongzh.holler.ui.theme.HollerTheme
 
 private const val CANCEL_DRAG_THRESHOLD_DP = 130f
+
+private enum class CenterUiState { IDLE, RECORDING, CANCELLING, PLAYING }
 
 /** 主控台顶栏：中央事件提示胶囊 + 右上角车外扬声器设备通道胶囊。 */
 @Composable
@@ -179,6 +186,7 @@ internal fun BoxScope.PushToTalkCenter(
     playing: Boolean,
     urgent: Boolean,
     isCancelling: Boolean,
+    cancelProgress: Float,
     greenFade: Float,
     hasMicPermission: () -> Boolean,
     onRequestMicPermission: () -> Unit,
@@ -201,27 +209,25 @@ internal fun BoxScope.PushToTalkCenter(
     val currentOnGestureReset by rememberUpdatedState(onGestureReset)
     val currentOnStartFailed by rememberUpdatedState(onStartFailed)
     val scale by animateFloatAsState(
-        targetValue = if (isCancelling) 0.92f else if (active) 0.96f else 1f,
+        targetValue = when {
+            isCancelling -> 0.92f
+            active -> 0.96f - 0.03f * cancelProgress.coerceIn(0f, 1f)
+            else -> 1f
+        },
         animationSpec = spring(dampingRatio = 0.55f, stiffness = 600f),
         label = "scale",
     )
-    val isDarkTheme = HollerTheme.colors.BgBase.luminance() < 0.5f
-
-    val iconPulseTransition = rememberInfiniteTransition(label = "iconPulse")
-    val idleGlowBreath by iconPulseTransition.animateFloat(
-        initialValue = 0.14f,
-        targetValue = 0.30f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "idleGlowBreath",
+    val dragOffsetY by animateFloatAsState(
+        targetValue = if (active) -14f * cancelProgress.coerceIn(0f, 1f) else 0f,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = 650f),
+        label = "dragOffsetY",
     )
+    val isDarkTheme = HollerTheme.colors.BgBase.luminance() < 0.5f
 
     Box(
         modifier = Modifier
             .align(Alignment.Center)
-            .offset(y = (-38).dp)
+            .offset(y = (-38).dp + dragOffsetY.dp)
             .size(320.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -332,174 +338,198 @@ internal fun BoxScope.PushToTalkCenter(
                 )
             }
 
-            val cancelMarkAlpha by animateFloatAsState(
-                targetValue = if (isCancelling) 1f else 0f,
-                animationSpec = tween(140),
-                label = "cancelMark",
-            )
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                if (isCancelling) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                        modifier = Modifier.alpha(cancelMarkAlpha),
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.size(72.dp),
+            val centerState = when {
+                isCancelling -> CenterUiState.CANCELLING
+                active -> CenterUiState.RECORDING
+                playing -> CenterUiState.PLAYING
+                else -> CenterUiState.IDLE
+            }
+            AnimatedContent(
+                targetState = centerState,
+                transitionSpec = {
+                    (fadeIn(tween(160)) + scaleIn(initialScale = 0.92f, animationSpec = tween(180))) togetherWith
+                        (fadeOut(tween(120)) + scaleOut(targetScale = 0.92f, animationSpec = tween(120)))
+                },
+                label = "pttCenterContent",
+            ) { uiState ->
+                when (uiState) {
+                    CenterUiState.CANCELLING -> {
+                        val dangerColor = HollerTheme.colors.Danger
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
                         ) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                drawCircle(
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(
-                                            Color(0xFFFF453A).copy(alpha = 0.22f),
-                                            Color(0xFFFF453A).copy(alpha = 0.06f),
-                                            Color.Transparent,
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.size(72.dp),
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    drawCircle(
+                                        brush = Brush.radialGradient(
+                                            colors = listOf(
+                                                dangerColor.copy(alpha = 0.22f),
+                                                dangerColor.copy(alpha = 0.06f),
+                                                Color.Transparent,
+                                            )
                                         )
                                     )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "取消喊话",
+                                    tint = dangerColor,
+                                    modifier = Modifier.size(52.dp),
                                 )
                             }
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "取消喊话",
-                                tint = Color(0xFFFF3B30),
-                                modifier = Modifier.size(52.dp),
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "松开 取消喊话",
+                                color = HollerTheme.colors.DangerText,
+                                fontSize = 16.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "已放弃本次录音",
+                                color = HollerTheme.colors.TextSecondary.copy(alpha = 0.8f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Normal,
                             )
                         }
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            "松开 取消喊话",
-                            color = Color(0xFFFF3B30),
-                            fontSize = 16.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.6.sp,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "已放弃本次录音",
-                            color = HollerTheme.colors.TextSecondary.copy(alpha = 0.8f),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Normal,
-                        )
                     }
-                } else if (active) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        AudioEqualizerBars(
-                            color = recordTone,
-                            level = level,
-                            isRecording = true,
-                            modifier = Modifier
-                                .size(width = 108.dp, height = 64.dp)
-                                .alpha(greenFade),
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Text(
-                            if (urgent) "松开  紧急广播" else "松开  发送广播",
-                            color = recordToneText,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.sp,
-                            modifier = Modifier.alpha(greenFade),
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "↑ 上滑取消",
-                            color = HollerTheme.colors.TextSecondary.copy(alpha = 0.85f),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.alpha(greenFade),
-                        )
-                    }
-                } else if (playing) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        AudioEqualizerBars(
-                            color = HollerTheme.colors.Accent,
-                            level = level,
-                            isRecording = false,
-                            modifier = Modifier.size(width = 118.dp, height = 66.dp),
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(HollerTheme.colors.Accent.copy(alpha = 0.12f))
-                                .border(
-                                    BorderStroke(1.dp, HollerTheme.colors.Accent.copy(alpha = 0.35f)),
-                                    RoundedCornerShape(16.dp),
-                                )
-                                .padding(horizontal = 14.dp, vertical = 5.dp),
+                    CenterUiState.RECORDING -> {
+                        val isSlidingToCancel = cancelProgress > 0.15f
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            AudioEqualizerBars(
+                                color = recordTone,
+                                level = level,
+                                isRecording = true,
+                                modifier = Modifier
+                                    .size(width = 108.dp, height = 64.dp)
+                                    .alpha(greenFade),
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                if (urgent) "松开  紧急广播" else "松开  发送广播",
+                                color = recordToneText,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.sp,
+                                modifier = Modifier.alpha(greenFade),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                if (isSlidingToCancel) "↑ 继续上滑取消" else "↑ 上滑取消",
+                                color = if (isSlidingToCancel) {
+                                    HollerTheme.colors.DangerText.copy(alpha = (0.55f + 0.45f * cancelProgress).coerceIn(0f, 1f))
+                                } else {
+                                    HollerTheme.colors.TextSecondary.copy(alpha = 0.85f)
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = if (isSlidingToCancel) FontWeight.SemiBold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                    CenterUiState.PLAYING -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            AudioEqualizerBars(
+                                color = HollerTheme.colors.Accent,
+                                level = level,
+                                isRecording = false,
+                                modifier = Modifier.size(width = 118.dp, height = 66.dp),
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(HollerTheme.colors.Accent.copy(alpha = 0.12f))
+                                    .border(
+                                        BorderStroke(1.dp, HollerTheme.colors.Accent.copy(alpha = 0.35f)),
+                                        RoundedCornerShape(16.dp),
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 5.dp),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(HollerTheme.colors.Accent),
-                                )
-                                Text(
-                                    "车外广播中...",
-                                    color = HollerTheme.colors.AccentText,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.6.sp,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(HollerTheme.colors.Accent),
+                                    )
+                                    Text(
+                                        "车外广播中...",
+                                        color = HollerTheme.colors.AccentText,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.6.sp,
+                                    )
+                                }
                             }
                         }
                     }
-                } else {
-                    val accentCol = HollerTheme.colors.Accent
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Canvas(modifier = Modifier.size(140.dp)) {
-                                drawCircle(
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(
-                                            accentCol.copy(alpha = idleGlowBreath * 0.6f),
-                                            accentCol.copy(alpha = idleGlowBreath * 0.15f),
-                                            Color.Transparent,
-                                        )
-                                    ),
-                                    radius = size.minDimension / 2f,
+                    CenterUiState.IDLE -> {
+                        val accentCol = HollerTheme.colors.Accent
+                        val iconPulseTransition = rememberInfiniteTransition(label = "iconPulse")
+                        val idleGlowBreath by iconPulseTransition.animateFloat(
+                            initialValue = 0.14f,
+                            targetValue = 0.30f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(2200, easing = FastOutSlowInEasing),
+                                repeatMode = RepeatMode.Reverse,
+                            ),
+                            label = "idleGlowBreath",
+                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Canvas(modifier = Modifier.size(140.dp)) {
+                                    drawCircle(
+                                        brush = Brush.radialGradient(
+                                            colors = listOf(
+                                                accentCol.copy(alpha = idleGlowBreath * 0.6f),
+                                                accentCol.copy(alpha = idleGlowBreath * 0.15f),
+                                                Color.Transparent,
+                                            )
+                                        ),
+                                        radius = size.minDimension / 2f,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Mic,
+                                    contentDescription = "按住喊话",
+                                    tint = accentCol,
+                                    modifier = Modifier.size(84.dp),
                                 )
                             }
-                            Icon(
-                                imageVector = Icons.Rounded.Mic,
-                                contentDescription = "按住喊话",
-                                tint = accentCol,
-                                modifier = Modifier.size(84.dp),
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "按 住  喊 话",
+                                color = HollerTheme.colors.TextPrimary,
+                                fontSize = 16.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 2.sp,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "松开发送 · 上滑取消",
+                                color = HollerTheme.colors.TextSecondary.copy(alpha = 0.75f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Normal,
+                                letterSpacing = 0.4.sp,
                             )
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = "按 住  喊 话",
-                            color = HollerTheme.colors.TextPrimary,
-                            fontSize = 16.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 2.sp,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "松开发送 · 上滑取消",
-                            color = HollerTheme.colors.TextSecondary.copy(alpha = 0.75f),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Normal,
-                            letterSpacing = 0.4.sp,
-                        )
                     }
                 }
             }
@@ -587,12 +617,17 @@ internal fun BoxScope.BottomActionDock(
 ) {
     val haptic = LocalHapticFeedback.current
     val dockGlassShape = RoundedCornerShape(32.dp)
+    val dockAlpha by animateFloatAsState(
+        targetValue = if (active) 0.32f else 1f,
+        animationSpec = tween(180),
+        label = "dockAlpha",
+    )
 
     Box(
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .padding(bottom = 44.dp)
-            .alpha(if (active) 0.32f else 1f)
+            .alpha(dockAlpha)
             .shadow(
                 elevation = 12.dp,
                 shape = dockGlassShape,
@@ -667,6 +702,7 @@ internal fun BoxScope.BottomActionDock(
                             color = if (isMediaPlaying) HollerTheme.colors.Accent else HollerTheme.colors.TextSecondary,
                             level = if (isMediaPlaying) 65 else 0,
                             isRecording = false,
+                            animate = isMediaPlaying,
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
@@ -683,7 +719,7 @@ internal fun BoxScope.BottomActionDock(
                                 .size(24.dp)
                                 .clip(CircleShape)
                                 .background(HollerTheme.colors.Brand)
-                                .clickable {
+                                .clickable(enabled = !active) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onToggleMediaPlayPause()
                                 },
@@ -721,11 +757,16 @@ internal fun BoxScope.SettingsGearButton(
     onClick: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
+    val gearAlpha by animateFloatAsState(
+        targetValue = if (active) 0.32f else 1f,
+        animationSpec = tween(180),
+        label = "gearAlpha",
+    )
     Box(
         modifier = Modifier
             .align(Alignment.BottomStart)
             .padding(start = 24.dp, bottom = 41.dp)
-            .alpha(if (active) 0.32f else 1f)
+            .alpha(gearAlpha)
             .size(58.dp)
             .shadow(
                 elevation = 10.dp,
@@ -773,10 +814,15 @@ private fun DockTabItem(
     modifier: Modifier = Modifier,
     showBadgeDot: Boolean = false,
 ) {
+    val tabBg by animateColorAsState(
+        targetValue = if (selected) HollerTheme.colors.BrandElevated else Color.Transparent,
+        animationSpec = tween(160),
+        label = "dockTabBg",
+    )
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(24.dp))
-            .background(if (selected) HollerTheme.colors.BrandElevated else Color.Transparent)
+            .background(tabBg)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 11.dp),
     ) {
