@@ -1,18 +1,15 @@
 package com.vongzh.holler.audio.media
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
-import com.vongzh.holler.ui.MainActivity
+import com.vongzh.holler.audio.ServiceHelper
 
 /**
  * 车外音乐媒体前台播放服务（Boombox Foreground Media Service）。
@@ -36,13 +33,7 @@ class HollerMediaService : Service(), HollerMediaEngine.Listener {
 
         fun start(context: Context) {
             val intent = Intent(context, HollerMediaService::class.java)
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
-            }.onFailure { Log.w(TAG, "启动媒体前台服务失败: ${it.message}") }
+            ServiceHelper.startForegroundServiceCompat(context, intent, TAG)
         }
 
         fun stop(context: Context) {
@@ -62,17 +53,13 @@ class HollerMediaService : Service(), HollerMediaEngine.Listener {
 
         createNotificationChannel()
         val notification = buildNotification()
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            runCatching {
-                startForeground(NOTIFY_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-            }.onFailure {
-                Log.w(TAG, "媒体前台类型启动受限，回退通用前台: ${it.message}")
-                startForeground(NOTIFY_ID, notification)
-            }
-        } else {
-            startForeground(NOTIFY_ID, notification)
-        }
+        ServiceHelper.startForegroundWithFallback(
+            service = this,
+            notifyId = NOTIFY_ID,
+            notification = notification,
+            primaryType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            tag = TAG,
+        )
         Log.i(TAG, "车外媒体前台服务已建立")
     }
 
@@ -134,35 +121,11 @@ class HollerMediaService : Service(), HollerMediaEngine.Listener {
         val title = track?.title ?: "车外音响待命中"
         val desc = if (isPlaying) "正在车外扬声器外放 · ${track?.artist ?: ""}" else "车外媒体已暂停"
 
-        val openIntent = PendingIntent.getActivity(
-            this, 0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val playPauseIntent = PendingIntent.getService(
-            this, 1,
-            Intent(this, HollerMediaService::class.java).apply { action = ACTION_PLAY_PAUSE },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val prevIntent = PendingIntent.getService(
-            this, 2,
-            Intent(this, HollerMediaService::class.java).apply { action = ACTION_PREV },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val nextIntent = PendingIntent.getService(
-            this, 3,
-            Intent(this, HollerMediaService::class.java).apply { action = ACTION_NEXT },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val stopIntent = PendingIntent.getService(
-            this, 4,
-            Intent(this, HollerMediaService::class.java).apply { action = ACTION_STOP },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val openIntent = ServiceHelper.launchMainPendingIntent(this, requestCode = 0)
+        val playPauseIntent = ServiceHelper.servicePendingIntent(this, 1, HollerMediaService::class.java, ACTION_PLAY_PAUSE)
+        val prevIntent = ServiceHelper.servicePendingIntent(this, 2, HollerMediaService::class.java, ACTION_PREV)
+        val nextIntent = ServiceHelper.servicePendingIntent(this, 3, HollerMediaService::class.java, ACTION_NEXT)
+        val stopIntent = ServiceHelper.servicePendingIntent(this, 4, HollerMediaService::class.java, ACTION_STOP)
 
         val playActionTitle = if (isPlaying) "暂停" else "播放"
 
@@ -170,7 +133,7 @@ class HollerMediaService : Service(), HollerMediaEngine.Listener {
             .setContentTitle(title)
             .setContentText(desc)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentIntent(openIntent)
+            .apply { if (openIntent != null) setContentIntent(openIntent) }
             .setOngoing(isPlaying)
             .addAction(android.R.drawable.ic_media_previous, "上一曲", prevIntent)
             .addAction(if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play, playActionTitle, playPauseIntent)
@@ -182,17 +145,13 @@ class HollerMediaService : Service(), HollerMediaEngine.Listener {
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "车外音乐与音效外放",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "车外扬声器音乐播放与常驻控制"
-                setShowBadge(false)
-            }
-            val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager
-            nm?.createNotificationChannel(channel)
-        }
+        ServiceHelper.ensureNotificationChannel(
+            context = this,
+            channelId = CHANNEL_ID,
+            name = "车外音乐与音效外放",
+            importance = NotificationManager.IMPORTANCE_LOW,
+            description = "车外扬声器音乐播放与常驻控制",
+            showBadge = false,
+        )
     }
 }

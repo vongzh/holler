@@ -1,9 +1,7 @@
 package com.vongzh.holler.audio
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -59,14 +57,11 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
             private set
 
         fun start(context: android.content.Context) {
-            val i = Intent(context, FloatingTalkService::class.java)
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(i)
-                } else {
-                    context.startService(i)
-                }
-            }.onFailure { Log.w(TAG, "启动悬浮服务失败: ${it.message}") }
+            ServiceHelper.startForegroundServiceCompat(
+                context,
+                Intent(context, FloatingTalkService::class.java),
+                TAG,
+            )
         }
 
         fun stop(context: android.content.Context) {
@@ -76,7 +71,7 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
         fun expand(context: android.content.Context) {
             val svc = instance
             if (svc != null) {
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                Handler(Looper.getMainLooper()).post {
                     svc.view?.expandCapsule()
                 }
             } else {
@@ -87,21 +82,48 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
         fun collapse(context: android.content.Context) {
             val svc = instance
             if (svc != null) {
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                Handler(Looper.getMainLooper()).post {
                     svc.view?.collapseToDock()
                 }
             }
         }
 
+        fun setThemeMode(context: android.content.Context, mode: Int) {
+            val dark = ServiceHelper.resolveIsDarkTheme(context, mode)
+            val svc = instance ?: return
+            Handler(Looper.getMainLooper()).post {
+                svc.view?.let { v ->
+                    v.isDarkTheme = dark
+                    v.invalidate()
+                }
+            }
+        }
+
+        fun setDockStyle(styleName: String) {
+            val style = runCatching { FloatingTalkView.DockStyle.valueOf(styleName) }
+                .getOrDefault(FloatingTalkView.DockStyle.PEBBLE)
+            val svc = instance ?: return
+            Handler(Looper.getMainLooper()).post {
+                svc.view?.let { v ->
+                    v.dockStyle = style
+                    if (v.mode != FloatingTalkView.Mode.EXPANDED) {
+                        v.collapseToDock()
+                    } else {
+                        v.invalidate()
+                    }
+                }
+            }
+        }
+
         /**
-         * 让运行中的悬浮窗重新读取 store 里的外观参数（尺寸 / 透明度 / 变声标记）。
+         * 让运行中的悬浮窗重新读取 store 里的外观参数（尺寸 / 透明度）。
          * 服务未运行时是空操作。
          */
         fun refreshAppearance(context: android.content.Context) {
             runCatching {
                 val svc = instance
                 if (svc != null) {
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    Handler(Looper.getMainLooper()).post {
                         svc.applyAppearance()
                     }
                 } else {
@@ -114,7 +136,7 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
     }
 
     private lateinit var wm: WindowManager
-    internal var view: FloatingTalkView? = null
+    private var view: FloatingTalkView? = null
     private var lp: WindowManager.LayoutParams? = null
     private lateinit var store: PhraseStore
     private lateinit var engine: HollerEngine
@@ -179,6 +201,18 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
         return START_STICKY
     }
 
+    /** 同步快捷语列表及默认选中项到悬浮窗视图。 */
+    private fun syncPhrasesToView(v: FloatingTalkView) {
+        val items = store.items()
+        v.phraseList = items.map { it.text }
+        val currentItem = items.firstOrNull { it.id == store.launchIndex } ?: items.firstOrNull()
+        if (v.phraseList.isNotEmpty()) {
+            val idx = items.indexOfFirst { it.id == store.launchIndex }
+            if (idx >= 0) v.currentPhraseIndex = idx
+        }
+        v.phraseSnippet = currentItem?.text ?: "文明行车"
+    }
+
     /**
      * 应用外观参数（尺寸 / 透明度 / 深浅主题）。
      * 尺寸变化需要改 LayoutParams 的宽高，不能只刷 alpha。
@@ -187,7 +221,6 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
         val v = view ?: return
         val params = lp ?: return
         params.alpha = if (v.mode == FloatingTalkView.Mode.EXPANDED) 1.0f else store.floatingAlpha
-        v.effect = store.voiceEffect
         v.iconSizeDp = store.floatingSize
 
         val screenW = resources.displayMetrics.widthPixels
@@ -199,22 +232,8 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
             }
         }
 
-        val items = store.items()
-        v.phraseList = items.map { it.text }
-        val currentItem = items.firstOrNull { it.id == store.launchIndex } ?: items.firstOrNull()
-        if (v.phraseList.isNotEmpty()) {
-            val idx = items.indexOfFirst { it.id == store.launchIndex }
-            if (idx >= 0) v.currentPhraseIndex = idx
-        }
-        v.phraseSnippet = currentItem?.text ?: "文明行车"
-
-        val isSystemDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-            android.content.res.Configuration.UI_MODE_NIGHT_YES
-        v.isDarkTheme = when (store.themeMode) {
-            1 -> false
-            2 -> true
-            else -> isSystemDark
-        }
+        syncPhrasesToView(v)
+        v.isDarkTheme = ServiceHelper.resolveIsDarkTheme(this, store.themeMode)
 
         runCatching { wm.updateViewLayout(v, params) }
         Log.i(TAG, "悬浮图标外观已更新: size=${v.iconSizeDp}dp, alpha=${store.floatingAlpha}")
@@ -231,16 +250,7 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
 
         val v = FloatingTalkView(this)
         v.iconSizeDp = store.floatingSize
-        v.autoDock = true
-
-        val items = store.items()
-        v.phraseList = items.map { it.text }
-        val currentItem = items.firstOrNull { it.id == store.launchIndex } ?: items.firstOrNull()
-        if (v.phraseList.isNotEmpty()) {
-            val idx = items.indexOfFirst { it.id == store.launchIndex }
-            if (idx >= 0) v.currentPhraseIndex = idx
-        }
-        v.phraseSnippet = currentItem?.text ?: "文明行车"
+        syncPhrasesToView(v)
 
         val initW = v.iconSizePx
         val initH = v.iconSizePx
@@ -268,14 +278,7 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
             alpha = store.floatingAlpha
         }
 
-        val isSystemDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-            android.content.res.Configuration.UI_MODE_NIGHT_YES
-        v.isDarkTheme = when (store.themeMode) {
-            1 -> false
-            2 -> true
-            else -> isSystemDark
-        }
-        v.effect = store.voiceEffect
+        v.isDarkTheme = ServiceHelper.resolveIsDarkTheme(this, store.themeMode)
 
         v.onWindowLayout = { w, h, x, y ->
             Log.i(TAG, "onWindowLayout: w=$w, h=$h, x=$x, y=$y, mode=${v.mode}")
@@ -331,21 +334,12 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
     /** 播报快捷语（支持指定文本或默认播放设定短语）。 */
     private fun speakPhrase(customText: String? = null) {
         scope.launch {
-            val items = store.items()
-            val textToSpeak = if (!customText.isNullOrBlank()) {
-                customText
-            } else {
-                if (items.isEmpty()) {
+            if (!customText.isNullOrBlank()) {
+                if (!engine.speakText(customText, store, speaker)) {
                     engine.playHintBeep(660.0)
-                    return@launch
                 }
-                val idx = store.launchIndex
-                val phrase = items.firstOrNull { it.id == idx } ?: items.first()
-                phrase.text
-            }
-
-            if (!engine.speakText(textToSpeak, store, speaker)) {
-                engine.playHintBeep(660.0)
+            } else {
+                engine.speakLaunchPhrase(store = store, speaker = speaker, fallbackBeepHz = 660.0)
             }
         }
     }
@@ -383,10 +377,6 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
         }
     }
 
-    override fun onPhraseResult(message: String) {
-        Log.i(TAG, "喊话结果: $message")
-    }
-
     // ------------------------------------------------------------------
     // 生命周期
     // ------------------------------------------------------------------
@@ -410,11 +400,7 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
 
     private fun buildServiceNotification(): Notification {
         createChannel()
-        val pi = PendingIntent.getService(
-            this, 0,
-            Intent(this, FloatingTalkService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
+        val pi = ServiceHelper.servicePendingIntent(this, 0, FloatingTalkService::class.java, ACTION_STOP)
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
             Notification.Builder(this, CHANNEL_ID) else @Suppress("DEPRECATION") Notification.Builder(this)
 
@@ -422,7 +408,7 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
             .setContentTitle("Holler 悬浮喊话")
             .setContentText("悬浮按钮运行中，点按可收起通知")
             .setSmallIcon(com.vongzh.holler.R.drawable.ic_stat_holler)
-            .setColor(0xFF1AE5A3.toInt())
+            .setColor(ServiceHelper.NOTIFY_ACCENT_COLOR)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "停止", pi).build())
             .build()
@@ -433,38 +419,33 @@ class FloatingTalkService : Service(), HollerEngine.Listener {
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED
         ) return
-        runCatching {
-            startForeground(
-                NOTIFY_ID,
-                buildServiceNotification(),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
-        }
+        ServiceHelper.startForegroundWithFallback(
+            service = this,
+            notifyId = NOTIFY_ID,
+            notification = buildServiceNotification(),
+            primaryType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            fallbackType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            tag = TAG,
+        )
     }
 
     private fun startForegroundSafely() {
-        val n = buildServiceNotification()
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(
-                    NOTIFY_ID, n,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                )
-            } else {
-                startForeground(NOTIFY_ID, n)
-            }
-        }.onFailure { Log.e(TAG, "startForeground 失败: ${it.message}") }
+        ServiceHelper.startForegroundWithFallback(
+            service = this,
+            notifyId = NOTIFY_ID,
+            notification = buildServiceNotification(),
+            primaryType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            tag = TAG,
+        )
     }
 
     private fun createChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-            nm.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_ID, "Holler 悬浮喊话", NotificationManager.IMPORTANCE_LOW
-                ).apply { description = "悬浮喊话按钮常驻提示" }
-            )
-        }
+        ServiceHelper.ensureNotificationChannel(
+            context = this,
+            channelId = CHANNEL_ID,
+            name = "Holler 悬浮喊话",
+            importance = NotificationManager.IMPORTANCE_LOW,
+            description = "悬浮喊话按钮常驻提示",
+        )
     }
 }

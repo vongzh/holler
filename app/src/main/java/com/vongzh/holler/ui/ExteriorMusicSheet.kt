@@ -1,24 +1,17 @@
 package com.vongzh.holler.ui
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,7 +31,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -54,7 +46,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,160 +89,84 @@ fun ExteriorMusicSheet(
 ) {
     val haptic = LocalHapticFeedback.current
 
-    AnimatedVisibility(
+    HollerModalSheet(
         visible = visible,
-        enter = scaleIn(initialScale = 0.90f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f)) + fadeIn(tween(200)),
-        exit = scaleOut(targetScale = 0.92f, animationSpec = tween(160)) + fadeOut(tween(160)),
-        modifier = modifier.fillMaxSize()
+        onDismiss = onDismiss,
+        modifier = modifier,
+        cardModifier = Modifier
+            .widthIn(min = 840.dp, max = 1040.dp)
+            .fillMaxWidth(0.92f)
+            .heightIn(min = 520.dp, max = 660.dp)
+            .fillMaxHeight(0.90f),
     ) {
-        val vinylTransition = rememberInfiniteTransition(label = "vinyl_rot")
-        val vinylAngle by vinylTransition.animateFloat(
-            initialValue = 0f, targetValue = 360f,
-            animationSpec = infiniteRepeatable(tween(8000, easing = LinearEasing), RepeatMode.Restart),
-            label = "vinyl_angle"
-        )
+        val vinylAngle = if (isPlaying) {
+            val vinylTransition = rememberInfiniteTransition(label = "vinyl_rot")
+            val angle by vinylTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(tween(8000, easing = LinearEasing), RepeatMode.Restart),
+                label = "vinyl_angle",
+            )
+            angle
+        } else {
+            0f
+        }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) { onDismiss() },
-            contentAlignment = Alignment.Center
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .widthIn(min = 840.dp, max = 1040.dp)
-                    .fillMaxWidth(0.92f)
-                    .heightIn(min = 520.dp, max = 660.dp)
-                    .fillMaxHeight(0.90f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {}
-                    .shadow(
-                        elevation = 24.dp,
-                        shape = RoundedCornerShape(28.dp),
-                        ambientColor = Color(0x301C2C40),
-                        spotColor = Color(0x451C2C40)
-                    )
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(HollerTheme.colors.BrandElevated)
-                    .border(
-                        BorderStroke(1.dp, HollerTheme.colors.Stroke),
-                        RoundedCornerShape(28.dp)
-                    )
-                    .padding(horizontal = 26.dp, vertical = 22.dp)
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    // 顶栏：标题与动作
+            HollerSheetHeader(
+                title = "车外音乐播放 (Boombox)",
+                subtitle = "定向至车外高音扬声器广播外放 · 驻车/行车营地多场景支持",
+                onDismiss = onDismiss,
+                icon = Icons.Rounded.MusicNote,
+                trailingActions = {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(HollerTheme.colors.Brand)
+                            .border(BorderStroke(1.dp, HollerTheme.colors.Stroke), RoundedCornerShape(14.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onScanClick()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(HollerTheme.colors.Accent.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MusicNote,
-                                    contentDescription = null,
-                                    tint = HollerTheme.colors.AccentText,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "车外音乐播放 (Boombox)",
-                                    fontSize = 19.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = HollerTheme.colors.TextPrimary
-                                )
-                                Text(
-                                    text = "定向至车外高音扬声器广播外放 · 驻车/行车营地多场景支持",
-                                    fontSize = 12.sp,
-                                    color = HollerTheme.colors.TextSecondary
-                                )
-                            }
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(HollerTheme.colors.Brand)
-                                    .border(BorderStroke(1.dp, HollerTheme.colors.Stroke), RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onScanClick()
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Sync,
-                                    contentDescription = "扫描",
-                                    tint = HollerTheme.colors.TextSecondary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text("重新扫描", fontSize = 11.5.sp, color = HollerTheme.colors.TextSecondary)
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(HollerTheme.colors.Accent.copy(alpha = 0.15f))
-                                    .border(BorderStroke(1.dp, HollerTheme.colors.Accent.copy(alpha = 0.4f)), RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onImportClick()
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.FolderOpen,
-                                    contentDescription = "导入",
-                                    tint = HollerTheme.colors.AccentText,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text("导入音频", fontSize = 11.5.sp, color = HollerTheme.colors.AccentText, fontWeight = FontWeight.SemiBold)
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(HollerTheme.colors.Brand)
-                                    .clickable { onDismiss() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "关闭",
-                                    tint = HollerTheme.colors.TextSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Sync,
+                            contentDescription = "扫描",
+                            tint = HollerTheme.colors.TextSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text("重新扫描", fontSize = 11.5.sp, color = HollerTheme.colors.TextSecondary)
                     }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(HollerTheme.colors.Accent.copy(alpha = 0.15f))
+                            .border(BorderStroke(1.dp, HollerTheme.colors.Accent.copy(alpha = 0.4f)), RoundedCornerShape(14.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onImportClick()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = "导入",
+                            tint = HollerTheme.colors.AccentText,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text("导入音频", fontSize = 11.5.sp, color = HollerTheme.colors.AccentText, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+            )
 
                     // 主内容区：双列布局 (左黑胶唱机 + 右播放列表)
                     Row(
@@ -432,7 +347,7 @@ fun ExteriorMusicSheet(
                                         .background(HollerTheme.colors.BrandElevated)
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            mediaEngine.playPrevious()
+                                            mediaEngine.prevTrack()
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -482,7 +397,7 @@ fun ExteriorMusicSheet(
                                         .background(HollerTheme.colors.BrandElevated)
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            mediaEngine.playNext()
+                                            mediaEngine.nextTrack()
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -687,8 +602,6 @@ fun ExteriorMusicSheet(
                             }
                         }
                     }
-                }
-            }
         }
     }
 }

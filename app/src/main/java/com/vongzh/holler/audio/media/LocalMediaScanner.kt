@@ -89,30 +89,18 @@ object LocalMediaScanner {
     }
 
     private fun parseAudioFile(file: File, sourceType: MediaItem.SourceType): MediaItem {
-        var title = file.nameWithoutExtension
-        var artist = if (sourceType == MediaItem.SourceType.USB_DRIVE) "U盘歌曲" else "本地音频"
-        var durationMs = 0L
-
-        runCatching {
-            MediaMetadataRetriever().use { retriever ->
-                retriever.setDataSource(file.absolutePath)
-                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }?.let {
-                    title = it
-                }
-                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }?.let {
-                    artist = it
-                }
-                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.let {
-                    durationMs = it
-                }
-            }
+        val meta = extractMetadata(
+            defaultTitle = file.nameWithoutExtension,
+            defaultArtist = if (sourceType == MediaItem.SourceType.USB_DRIVE) "U盘歌曲" else "本地音频",
+        ) { retriever ->
+            retriever.setDataSource(file.absolutePath)
         }
 
         return MediaItem(
             id = file.absolutePath,
-            title = title,
-            artist = artist,
-            durationMs = durationMs,
+            title = meta.title,
+            artist = meta.artist,
+            durationMs = meta.durationMs,
             uri = Uri.fromFile(file),
             path = file.absolutePath,
             sourceType = sourceType
@@ -124,46 +112,59 @@ object LocalMediaScanner {
      */
     fun parseFromSafUri(context: Context, uri: Uri): MediaItem {
         var name = "自定义导入音频"
-        var size = 0L
 
         runCatching {
             context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                 val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                if (cursor.moveToFirst()) {
-                    if (nameIdx >= 0) name = cursor.getString(nameIdx)
-                    if (sizeIdx >= 0) size = cursor.getLong(sizeIdx)
+                if (cursor.moveToFirst() && nameIdx >= 0) {
+                    name = cursor.getString(nameIdx)
                 }
             }
         }
 
-        var title = name.substringBeforeLast(".")
-        var artist = "导入曲目"
-        var durationMs = 0L
-
-        runCatching {
-            MediaMetadataRetriever().use { retriever ->
-                retriever.setDataSource(context, uri)
-                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }?.let {
-                    title = it
-                }
-                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }?.let {
-                    artist = it
-                }
-                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.let {
-                    durationMs = it
-                }
-            }
+        val meta = extractMetadata(
+            defaultTitle = name.substringBeforeLast("."),
+            defaultArtist = "导入曲目",
+        ) { retriever ->
+            retriever.setDataSource(context, uri)
         }
 
         return MediaItem(
             id = uri.toString(),
-            title = title,
-            artist = artist,
-            durationMs = durationMs,
+            title = meta.title,
+            artist = meta.artist,
+            durationMs = meta.durationMs,
             uri = uri,
             path = "",
             sourceType = MediaItem.SourceType.CUSTOM_IMPORTED
         )
+    }
+
+    private data class AudioMetadata(val title: String, val artist: String, val durationMs: Long)
+
+    private inline fun extractMetadata(
+        defaultTitle: String,
+        defaultArtist: String,
+        configureSource: (MediaMetadataRetriever) -> Unit,
+    ): AudioMetadata {
+        var title = defaultTitle
+        var artist = defaultArtist
+        var durationMs = 0L
+
+        runCatching {
+            MediaMetadataRetriever().use { retriever ->
+                configureSource(retriever)
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { title = it }
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { artist = it }
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()
+                    ?.let { durationMs = it }
+            }
+        }
+        return AudioMetadata(title, artist, durationMs)
     }
 }

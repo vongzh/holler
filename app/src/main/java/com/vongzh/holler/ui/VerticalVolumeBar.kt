@@ -33,6 +33,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -191,6 +192,8 @@ fun VerticalVolumeBar(
         )
     }
 
+    val currentVolume by rememberUpdatedState(volume)
+    val currentOnVolumeChange by rememberUpdatedState(onVolumeChange)
     val trackHeightPx = with(density) { trackHeightDp.dp.toPx() }
     val bottomMuteThresholdPx = with(density) { 38.dp.toPx() }
     val touchSlop = viewConfig.touchSlop
@@ -224,17 +227,18 @@ fun VerticalVolumeBar(
                                 if (isBottomTouch) {
                                     // 判定为轻触底部小喇叭区域 -> 切换静音/恢复
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    if (isMuted) {
+                                    val volNow = currentVolume
+                                    if (volNow <= 0.005f) {
                                         val restoreVol = lastSavedVolume.coerceAtLeast(0.35f)
-                                        onVolumeChange(restoreVol)
+                                        currentOnVolumeChange(restoreVol)
                                     } else {
-                                        lastSavedVolume = volume
-                                        onVolumeChange(0f)
+                                        lastSavedVolume = volNow
+                                        currentOnVolumeChange(0f)
                                     }
                                 } else {
                                     // 点击轨道直接调节至对应位置音量
                                     val tapVol = (1f - (startY / trackHeightPx)).coerceIn(0f, 1f)
-                                    onVolumeChange(tapVol)
+                                    currentOnVolumeChange(tapVol)
                                     if (tapVol > 0.05f) lastSavedVolume = tapVol
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
@@ -252,7 +256,7 @@ fun VerticalVolumeBar(
                                 change.consume()
 
                                 val initialVol = (1f - (currentY / trackHeightPx)).coerceIn(0f, 1f)
-                                onVolumeChange(initialVol)
+                                currentOnVolumeChange(initialVol)
                                 if (initialVol > 0.05f) lastSavedVolume = initialVol
 
                                 val initialStep = (initialVol * 10).roundToInt()
@@ -262,7 +266,7 @@ fun VerticalVolumeBar(
                         } else {
                             change.consume()
                             val newVol = (1f - (currentY / trackHeightPx)).coerceIn(0f, 1f)
-                            onVolumeChange(newVol)
+                            currentOnVolumeChange(newVol)
                             if (newVol > 0.05f) lastSavedVolume = newVol
 
                             val newStep = (newVol * 10).roundToInt()

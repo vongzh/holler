@@ -3,7 +3,6 @@ package com.vongzh.holler.audio
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.util.Log
 
 /**
@@ -27,14 +26,7 @@ class BootReceiver : BroadcastReceiver() {
         }
 
         Log.i(TAG, "车机启动完成，拉起 Holler 喊话前台服务")
-        val fgIntent = Intent(context, HollerForegroundService::class.java)
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(fgIntent)
-            } else {
-                context.startService(fgIntent)
-            }
-        }.onFailure { Log.w(TAG, "自启前台服务失败: ${it.message}") }
+        HollerForegroundService.start(context)
 
         // 若用户开启了桌面悬浮球，且已授予悬浮窗权限，则一并拉起
         if (store.floatingEnabled && android.provider.Settings.canDrawOverlays(context)) {

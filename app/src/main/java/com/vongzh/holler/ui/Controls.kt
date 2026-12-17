@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -125,6 +126,8 @@ fun HollerSwitch(
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
+    val currentChecked by rememberUpdatedState(checked)
+    val currentOnCheckedChange by rememberUpdatedState(onCheckedChange)
     val trackColor by animateColorAsState(
         targetValue = if (checked) HollerTheme.colors.Accent else HollerTheme.colors.Stroke.copy(alpha = 0.5f),
         label = "switchTrack",
@@ -154,7 +157,7 @@ fun HollerSwitch(
                 RoundedCornerShape(15.dp)
             )
             .pointerInput(enabled) {
-                if (enabled) detectTapGestures { onCheckedChange(!checked) }
+                if (enabled) detectTapGestures { currentOnCheckedChange(!currentChecked) }
             },
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -196,6 +199,8 @@ fun HollerSlider(
     valueLabel: String = "",
     onValueChangeFinished: (() -> Unit)? = null,
 ) {
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
     val fraction = ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -210,22 +215,22 @@ fun HollerSlider(
                     .pointerInput(range, steps) {
                         detectHorizontalDragGestures(
                             onDragStart = { off ->
-                                onValueChange(fracToValue(off.x, size.width, range, steps))
+                                currentOnValueChange(fracToValue(off.x, size.width, range, steps))
                             },
                             onDragEnd = {
-                                onValueChangeFinished?.invoke()
+                                currentOnValueChangeFinished?.invoke()
                             },
                             onDragCancel = {
-                                onValueChangeFinished?.invoke()
+                                currentOnValueChangeFinished?.invoke()
                             }
                         ) { change, _ ->
-                            onValueChange(fracToValue(change.position.x, size.width, range, steps))
+                            currentOnValueChange(fracToValue(change.position.x, size.width, range, steps))
                         }
                     }
                     .pointerInput(range, steps) {
                         detectTapGestures { off ->
-                            onValueChange(fracToValue(off.x, size.width, range, steps))
-                            onValueChangeFinished?.invoke()
+                            currentOnValueChange(fracToValue(off.x, size.width, range, steps))
+                            currentOnValueChangeFinished?.invoke()
                         }
                     },
                 contentAlignment = Alignment.CenterStart,
@@ -338,6 +343,7 @@ fun HollerChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val currentOnClick by rememberUpdatedState(onClick)
     val border by animateColorAsState(
         targetValue = if (selected) HollerTheme.colors.Accent else HollerTheme.colors.Stroke,
         label = "chipBorder",
@@ -352,7 +358,7 @@ fun HollerChip(
             .clip(HollerShapes.Control)
             .background(if (selected) HollerTheme.colors.AccentSoft else Color.Transparent)
             .border(BorderStroke(1.dp, border), HollerShapes.Control)
-            .pointerInput(Unit) { detectTapGestures { onClick() } }
+            .pointerInput(Unit) { detectTapGestures { currentOnClick() } }
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -383,6 +389,7 @@ fun HollerButton(
     danger: Boolean = false,
     enabled: Boolean = true,
 ) {
+    val currentOnClick by rememberUpdatedState(onClick)
     val accent = if (danger) HollerTheme.colors.Danger else HollerTheme.colors.Accent
     val bg = when {
         !enabled -> HollerTheme.colors.Stroke.copy(alpha = 0.3f)
@@ -404,7 +411,7 @@ fun HollerButton(
                 else Modifier.border(BorderStroke(1.dp, accent.copy(alpha = 0.7f)), HollerShapes.Button)
             )
             .pointerInput(enabled) {
-                if (enabled) detectTapGestures { onClick() }
+                if (enabled) detectTapGestures { currentOnClick() }
             }
             .padding(horizontal = 20.dp, vertical = 13.dp),
         contentAlignment = Alignment.Center,

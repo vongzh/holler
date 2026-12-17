@@ -49,10 +49,21 @@ class HollerMediaEngine private constructor(private val appContext: Context) {
 
     private val listeners = CopyOnWriteArrayList<Listener>()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val playlistLock = Any()
 
     private var mediaPlayer: MediaPlayer? = null
     private val playlist = mutableListOf<MediaItem>()
     private var currentIndex: Int = -1
+
+    init {
+        // 单向订阅喊话引擎阶段变化：录音/播报时自动压低外放音乐，避免 HollerEngine 反向依赖本类
+        HollerEngine.get(appContext).registerListener(object : HollerEngine.Listener {
+            override fun onStageChanged(stage: HollerEngine.Stage) {
+                val shouldDuck = stage != HollerEngine.Stage.IDLE
+                setDucking(shouldDuck)
+            }
+        })
+    }
 
     @Volatile
     var isPlaying: Boolean = false
@@ -87,7 +98,9 @@ class HollerMediaEngine private constructor(private val appContext: Context) {
     private var fadeRunnable: Runnable? = null
 
     val currentTrack: MediaItem?
-        get() = if (currentIndex in playlist.indices) playlist[currentIndex] else null
+        get() = synchronized(playlistLock) {
+            if (currentIndex in playlist.indices) playlist[currentIndex] else null
+        }
 
     val currentPosition: Long
         get() = runCatching { mediaPlayer?.currentPosition?.toLong() ?: 0L }.getOrDefault(0L)
@@ -96,7 +109,7 @@ class HollerMediaEngine private constructor(private val appContext: Context) {
         get() = runCatching { mediaPlayer?.duration?.toLong() ?: 0L }.getOrDefault(0L)
 
     val tracks: List<MediaItem>
-        get() = playlist.toList()
+        get() = synchronized(playlistLock) { playlist.toList() }
 
     private val progressRunnable = object : Runnable {
         override fun run() {
@@ -131,29 +144,41 @@ class HollerMediaEngine private constructor(private val appContext: Context) {
     // ==================================================================
 
     fun setPlaylist(newTracks: List<MediaItem>, autoPlayIndex: Int = -1) {
-        playlist.clear()
-        playlist.addAll(newTracks)
+        var playIdx = -1
+        var notifyState = false
+        synchronized(playlistLock) {
+            playlist.clear()
+            playlist.addAll(newTracks)
+            if (autoPlayIndex in playlist.indices) {
+                playIdx = autoPlayIndex
+            } else if (currentIndex !in playlist.indices && playlist.isNotEmpty()) {
+                currentIndex = 0
+                notifyState = true
+            }
+        }
         notifyPlaylist()
-
-        if (autoPlayIndex in playlist.indices) {
-            playAtIndex(autoPlayIndex)
-        } else if (currentIndex !in playlist.indices && playlist.isNotEmpty()) {
-            currentIndex = 0
+        if (playIdx >= 0) {
+            playAtIndex(playIdx)
+        } else if (notifyState) {
             notifyPlaybackState()
         }
     }
 
     fun addTrack(item: MediaItem, playImmediately: Boolean = false) {
-        val existingIndex = playlist.indexOfFirst { it.id == item.id }
-        if (existingIndex >= 0) {
-            if (playImmediately) playAtIndex(existingIndex)
-            return
+        var targetIndex = -1
+        var added = false
+        synchronized(playlistLock) {
+            val existingIndex = playlist.indexOfFirst { it.id == item.id }
+            if (existingIndex >= 0) {
+                if (playImmediately) targetIndex = existingIndex
+            } else {
+                playlist.add(item)
+                added = true
+                if (playImmediately) targetIndex = playlist.size - 1
+            }
         }
-        playlist.add(item)
-        notifyPlaylist()
-        if (playImmediately) {
-            playAtIndex(playlist.size - 1)
-        }
+        if (added) notifyPlaylist()
+        if (targetIndex >= 0) playAtIndex(targetIndex)
     }
 
     // ==================================================================
@@ -161,9 +186,11 @@ class HollerMediaEngine private constructor(private val appContext: Context) {
     // ==================================================================
 
     fun playAtIndex(index: Int) {
-        if (index !in playlist.indices) return
-        currentIndex = index
-        val item = playlist[index]
+        val item = synchronized(playlistLock) {
+            if (index !in playlist.indices) return
+            currentIndex = index
+            playlist[index]
+        }
         val targetUri = item.uri ?: if (item.path.isNotBlank()) Uri.fromFile(java.io.File(item.path)) else null
         if (targetUri != null) {
             startPlayback(targetUri)
@@ -176,10 +203,15 @@ class HollerMediaEngine private constructor(private val appContext: Context) {
             pause()
         } else if (mp != null && !isPlaying) {
             resume()
-        } else if (currentIndex in playlist.indices) {
-            playAtIndex(currentIndex)
-        } else if (playlist.isNotEmpty()) {
-            playAtIndex(0)
+        } else {
+            val targetIdx = synchronized(playlistLock) {
+                when {
+                    currentIndex in playlist.indices -> currentIndex
+                    playlist.isNotEmpty() -> 0
+                    else -> -1
+                }
+            }
+            if (targetIdx >= 0) playAtIndex(targetIdx)
         }
     }
 
@@ -219,38 +251,35 @@ class HollerMediaEngine private constructor(private val appContext: Context) {
     }
 
     fun nextTrack() {
-        if (playlist.isEmpty()) return
-        when (playMode) {
-            PlayMode.SINGLE_LOOP -> playAtIndex(currentIndex)
-            PlayMode.SHUFFLE -> {
-                val next = playlist.indices.random()
-                playAtIndex(next)
-            }
-            PlayMode.LIST_LOOP -> {
-                val next = (currentIndex + 1) % playlist.size
-                playAtIndex(next)
+        val nextIdx = synchronized(playlistLock) {
+            if (playlist.isEmpty()) return
+            when (playMode) {
+                PlayMode.SINGLE_LOOP -> currentIndex
+                PlayMode.SHUFFLE -> playlist.indices.random()
+                PlayMode.LIST_LOOP -> (currentIndex + 1) % playlist.size
             }
         }
+        playAtIndex(nextIdx)
     }
 
     fun playTrack(item: MediaItem) {
-        val idx = playlist.indexOfFirst { it.id == item.id }
+        val idx = synchronized(playlistLock) { playlist.indexOfFirst { it.id == item.id } }
         if (idx >= 0) playAtIndex(idx)
     }
 
-    fun playNext() = nextTrack()
-    fun playPrevious() = prevTrack()
-
     fun prevTrack() {
-        if (playlist.isEmpty()) return
-        val prev = if (currentIndex - 1 < 0) playlist.size - 1 else currentIndex - 1
-        playAtIndex(prev)
+        val prevIdx = synchronized(playlistLock) {
+            if (playlist.isEmpty()) return
+            if (currentIndex - 1 < 0) playlist.size - 1 else currentIndex - 1
+        }
+        playAtIndex(prevIdx)
     }
 
     fun seekTo(positionMs: Long) {
         runCatching {
             mediaPlayer?.seekTo(positionMs.toInt())
-            listeners.forEach { it.onProgressUpdate(positionMs, duration) }
+            val dur = duration
+            dispatchToListeners { it.onProgressUpdate(positionMs, dur) }
         }
     }
 
@@ -365,6 +394,10 @@ class HollerMediaEngine private constructor(private val appContext: Context) {
             // 3. 设置数据源与监听器
             mp.setDataSource(appContext, uri)
             mp.setOnPreparedListener { player ->
+                if (mediaPlayer !== player) {
+                    runCatching { player.release() }
+                    return@setOnPreparedListener
+                }
                 applyCurrentVolume(smooth = false)
                 player.start()
                 this.isPlaying = true
@@ -372,17 +405,19 @@ class HollerMediaEngine private constructor(private val appContext: Context) {
                 notifyPlaybackState()
                 HollerMediaService.start(appContext)
             }
-            mp.setOnCompletionListener {
-                nextTrack()
+            mp.setOnCompletionListener { player ->
+                if (mediaPlayer === player) nextTrack()
             }
-            mp.setOnErrorListener { _, what, extra ->
+            mp.setOnErrorListener { player, what, extra ->
                 Log.e(TAG, "MediaPlayer error: what=$what extra=$extra")
-                isPlaying = false
-                notifyPlaybackState()
+                if (mediaPlayer === player) {
+                    isPlaying = false
+                    notifyPlaybackState()
+                }
                 false
             }
-            mp.prepareAsync()
             mediaPlayer = mp
+            mp.prepareAsync()
         }.onFailure {
             Log.e(TAG, "启动媒体播放失败: ${it.message}", it)
             isPlaying = false
@@ -390,18 +425,28 @@ class HollerMediaEngine private constructor(private val appContext: Context) {
         }
     }
 
+    private inline fun dispatchToListeners(crossinline block: (Listener) -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            listeners.forEach { block(it) }
+        } else {
+            mainHandler.post {
+                listeners.forEach { block(it) }
+            }
+        }
+    }
+
     private fun notifyPlaybackState() {
         val playing = isPlaying
         val track = currentTrack
-        listeners.forEach { it.onPlaybackStateChanged(playing, track) }
+        dispatchToListeners { it.onPlaybackStateChanged(playing, track) }
     }
 
     private fun notifyPlaylist() {
         val list = tracks
-        listeners.forEach { it.onPlaylistChanged(list) }
+        dispatchToListeners { it.onPlaylistChanged(list) }
     }
 
     private fun notifyPlayMode(mode: PlayMode) {
-        listeners.forEach { it.onPlayModeChanged(mode) }
+        dispatchToListeners { it.onPlayModeChanged(mode) }
     }
 }

@@ -297,26 +297,10 @@ object DspChain {
 
     /**
      * 生成提示音序列（不是语音，是「嘀」声，用于状态提示）。
-     * 真正的人声由系统 TTS 负责（见 PhraseStore）。
+     * 实际合成逻辑已统一收拢至 [SoundFxSynthesizer]。
      */
-    fun beep(seconds: Double = 0.12, freqHz: Double = 880.0, sampleRate: Int = 16_000): ByteArray {
-        val total = (sampleRate * seconds).toInt()
-        val out = ByteArray(total * 2)
-        for (i in 0 until total) {
-            // 首尾各 10% 做淡入淡出，避免咔哒声
-            val t = i.toDouble() / total
-            val env = when {
-                t < 0.1 -> t / 0.1
-                t > 0.9 -> (1.0 - t) / 0.1
-                else -> 1.0
-            }
-            val v = sin(2.0 * PI * freqHz * i / sampleRate) * 0.5 * env * Short.MAX_VALUE
-            val s = v.toInt()
-            out[i * 2] = (s and 0xFF).toByte()
-            out[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
-        }
-        return out
-    }
+    fun beep(seconds: Double = 0.12, freqHz: Double = 880.0, sampleRate: Int = 16_000): ByteArray =
+        SoundFxSynthesizer.beep(seconds = seconds, freqHz = freqHz, sampleRate = sampleRate)
 
     /** 调试用：打印处理链参数，便于和 Hey! 日志对照。 */
     fun describeChain(effect: VoiceEffect, gain: Float, agc: Boolean): String =

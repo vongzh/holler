@@ -3,11 +3,7 @@ package com.vongzh.holler.audio
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
-import com.vongzh.holler.ui.FloatingTalkView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -74,102 +70,42 @@ class HollerCommandReceiver : BroadcastReceiver() {
 
             ACTION_STOP -> {
                 if (engine.isRecording) {
-                    // 广播接收器生命周期极短（约 10s），必须用 goAsync 保活并限制超时防 ANR
-                    val pending = goAsync()
-                    CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
-                        try {
-                            withTimeoutOrNull(BROADCAST_TIMEOUT_MS) { engine.stopAndPlay() }
-                        } finally {
-                            pending.finish()
-                        }
-                    }
+                    runAsyncBroadcast { engine.stopAndPlay() }
                 }
             }
 
             ACTION_TOGGLE -> {
                 if (engine.isRecording) {
-                    val pending = goAsync()
-                    CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
-                        try {
-                            withTimeoutOrNull(BROADCAST_TIMEOUT_MS) { engine.stopAndPlay() }
-                        } finally {
-                            pending.finish()
-                        }
-                    }
+                    runAsyncBroadcast { engine.stopAndPlay() }
                 } else {
                     engine.startRecording()
                 }
             }
 
             ACTION_PLAY_PHRASE -> {
-                val items = store.items()
-                val target = items.firstOrNull { it.id == store.launchIndex } ?: items.firstOrNull()
-                val pending = goAsync()
-                CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
-                    try {
-                        withTimeoutOrNull(BROADCAST_TIMEOUT_MS) {
-                            if (target != null) {
-                                val spoken = engine.speakText(target.text, store, PhraseSpeaker.get(context))
-                                if (!spoken) engine.playHintBeep(720.0)
-                            } else {
-                                engine.playHintBeep(720.0)
-                            }
-                        }
-                    } finally {
-                        pending.finish()
-                    }
+                runAsyncBroadcast {
+                    engine.speakLaunchPhrase(
+                        store = store,
+                        speaker = PhraseSpeaker.get(context),
+                        fallbackBeepHz = 720.0,
+                    )
                 }
             }
 
-            ACTION_SHOW_FLOATING -> {
-                FloatingTalkService.start(context)
-            }
-
-            ACTION_HIDE_FLOATING -> {
-                FloatingTalkService.stop(context)
-            }
-
-            ACTION_EXPAND_FLOATING -> {
-                FloatingTalkService.expand(context)
-            }
-
-            ACTION_COLLAPSE_FLOATING -> {
-                FloatingTalkService.collapse(context)
-            }
+            ACTION_SHOW_FLOATING -> FloatingTalkService.start(context)
+            ACTION_HIDE_FLOATING -> FloatingTalkService.stop(context)
+            ACTION_EXPAND_FLOATING -> FloatingTalkService.expand(context)
+            ACTION_COLLAPSE_FLOATING -> FloatingTalkService.collapse(context)
 
             ACTION_SET_THEME_MODE -> {
                 val mode = intent.getIntExtra("mode", 0).coerceIn(0, 2)
                 store.themeMode = mode
-                val isSystemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-                    Configuration.UI_MODE_NIGHT_YES
-                val dark = when (mode) {
-                    1 -> false
-                    2 -> true
-                    else -> isSystemDark
-                }
-                FloatingTalkService.instance?.let { svc ->
-                    Handler(Looper.getMainLooper()).post {
-                        svc.view?.isDarkTheme = dark
-                        svc.view?.invalidate()
-                    }
-                }
+                FloatingTalkService.setThemeMode(context, mode)
             }
 
             ACTION_SET_DOCK_STYLE -> {
                 val styleStr = intent.getStringExtra("style") ?: "PEBBLE"
-                val style: FloatingTalkView.DockStyle = runCatching {
-                    FloatingTalkView.DockStyle.valueOf(styleStr)
-                }.getOrDefault(FloatingTalkView.DockStyle.PEBBLE)
-                FloatingTalkService.instance?.let { svc ->
-                    Handler(Looper.getMainLooper()).post {
-                        svc.view?.dockStyle = style
-                        if (svc.view?.mode != FloatingTalkView.Mode.EXPANDED) {
-                            svc.view?.collapseToDock()
-                        } else {
-                            svc.view?.invalidate()
-                        }
-                    }
-                }
+                FloatingTalkService.setDockStyle(styleStr)
             }
 
             else -> {
@@ -180,18 +116,23 @@ class HollerCommandReceiver : BroadcastReceiver() {
                 // 支持直接携带文本朗读（严格限长并用全局 TTS 单例）
                 val text = intent.getStringExtra(EXTRA_TEXT)?.trim()?.take(MAX_EXTERNAL_TEXT_LEN)
                 if (!text.isNullOrBlank()) {
-                    val pending = goAsync()
-                    CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
-                        try {
-                            withTimeoutOrNull(BROADCAST_TIMEOUT_MS) {
-                                val spoken = engine.speakText(text, store, PhraseSpeaker.get(context))
-                                if (!spoken) engine.playHintBeep(720.0)
-                            }
-                        } finally {
-                            pending.finish()
-                        }
+                    runAsyncBroadcast {
+                        val spoken = engine.speakText(text, store, PhraseSpeaker.get(context))
+                        if (!spoken) engine.playHintBeep(720.0)
                     }
                 }
+            }
+        }
+    }
+
+    /** 广播接收器生命周期极短（约 10s），统一用 goAsync + 超时保护避免 ANR。 */
+    private fun runAsyncBroadcast(block: suspend () -> Unit) {
+        val pending = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+            try {
+                withTimeoutOrNull(BROADCAST_TIMEOUT_MS) { block() }
+            } finally {
+                pending.finish()
             }
         }
     }

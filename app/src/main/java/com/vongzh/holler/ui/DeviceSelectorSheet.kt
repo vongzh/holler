@@ -1,34 +1,28 @@
 package com.vongzh.holler.ui
 
 import android.media.AudioDeviceInfo
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -36,7 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Bluetooth
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speaker
@@ -44,12 +37,9 @@ import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -77,111 +67,41 @@ fun DeviceSelectorSheet(
 ) {
     val haptic = LocalHapticFeedback.current
 
-    AnimatedVisibility(
+    HollerModalSheet(
         visible = visible,
+        onDismiss = onDismiss,
+        modifier = modifier,
+        alignment = Alignment.TopEnd,
+        cornerRadius = 26.dp,
+        shadowElevation = 28.dp,
+        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 20.dp),
+        cardModifier = Modifier
+            .padding(end = 24.dp, top = 62.dp)
+            .width(460.dp)
+            .heightIn(min = 400.dp, max = 560.dp),
         enter = scaleIn(
             initialScale = 0.35f,
             transformOrigin = TransformOrigin(pivotFractionX = 0.85f, pivotFractionY = 0f),
-            animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f)
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
         ) + fadeIn(tween(160)),
         exit = scaleOut(
             targetScale = 0.35f,
             transformOrigin = TransformOrigin(pivotFractionX = 0.85f, pivotFractionY = 0f),
-            animationSpec = tween(140)
+            animationSpec = tween(140),
         ) + fadeOut(tween(140)),
-        modifier = modifier.fillMaxSize()
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) { onDismiss() },
-            contentAlignment = Alignment.TopEnd
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .padding(end = 24.dp, top = 62.dp)
-                    .width(460.dp)
-                    .heightIn(min = 400.dp, max = 560.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {}
-                    .shadow(
-                        elevation = 28.dp,
-                        shape = RoundedCornerShape(26.dp),
-                        ambientColor = Color(0x351C2C40),
-                        spotColor = Color(0x501C2C40)
-                    )
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(HollerTheme.colors.BrandElevated)
-                    .border(
-                        BorderStroke(1.dp, HollerTheme.colors.Stroke),
-                        RoundedCornerShape(26.dp)
-                    )
-                    .padding(horizontal = 22.dp, vertical = 20.dp)
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    // 顶栏：标题与关闭
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(HollerTheme.colors.Accent.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                                    contentDescription = null,
-                                    tint = HollerTheme.colors.AccentText,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "车外广播输出设备",
-                                    fontSize = 17.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = HollerTheme.colors.TextPrimary
-                                )
-                                Text(
-                                    text = "定向选择车外广播物理扬声器通道",
-                                    fontSize = 12.sp,
-                                    color = HollerTheme.colors.TextSecondary
-                                )
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(HollerTheme.colors.Brand)
-                                .clickable { onDismiss() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "关闭",
-                                tint = HollerTheme.colors.TextSecondary,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
-                    }
+            HollerSheetHeader(
+                title = "车外广播输出设备",
+                subtitle = "定向选择车外广播物理扬声器通道",
+                onDismiss = onDismiss,
+                icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                titleSize = 17.5.sp,
+                closeButtonSize = 32.dp,
+            )
 
                     // 设备列表
                     LazyColumn(
@@ -414,8 +334,6 @@ fun DeviceSelectorSheet(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
-                }
-            }
         }
     }
 }

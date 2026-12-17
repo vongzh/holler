@@ -1,7 +1,6 @@
 package com.vongzh.holler.audio
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
@@ -67,13 +66,7 @@ class LogcatTriggerService : Service() {
 
         fun start(context: android.content.Context) {
             val i = Intent(context, LogcatTriggerService::class.java)
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(i)
-                } else {
-                    context.startService(i)
-                }
-            }.onFailure { Log.w(TAG, "启动日志触发服务失败: ${it.message}") }
+            ServiceHelper.startForegroundServiceCompat(context, i, TAG)
         }
 
         fun stop(context: android.content.Context) {
@@ -218,24 +211,14 @@ class LogcatTriggerService : Service() {
      * 若是倒车类触发，用户通常会把它设成「车辆正在倒车，请保持安全距离」。
      */
     private fun speakTriggered() {
-        val items = store.items()
-        if (items.isEmpty()) {
-            scope.launch {
-                engine.ensureConfigured(store)
-                engine.playHintBeep(760.0)
-            }
-            return
-        }
-        val target = items.firstOrNull { it.id == store.launchIndex } ?: items.first()
-
         // 用服务自身的 scope：onDestroy 时统一取消，不会泄漏
         scope.launch {
-            val spoken = engine.speakText(target.text, store, speaker)
-            if (spoken) {
-                Log.i(TAG, "已播报触发语")
-            } else {
-                engine.playHintBeep(760.0)
-            }
+            val spoken = engine.speakLaunchPhrase(
+                store = store,
+                speaker = speaker,
+                fallbackBeepHz = 760.0,
+            )
+            if (spoken) Log.i(TAG, "已播报触发语")
         }
     }
 
@@ -260,7 +243,8 @@ class LogcatTriggerService : Service() {
         return builder
             .setContentTitle("Holler 日志触发")
             .setContentText("监听「$cachedKeyword」以自动喊话")
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setSmallIcon(com.vongzh.holler.R.drawable.ic_stat_holler)
+            .setColor(ServiceHelper.NOTIFY_ACCENT_COLOR)
             .setOngoing(true)
             .build()
     }
@@ -272,26 +256,22 @@ class LogcatTriggerService : Service() {
 
     private fun startForegroundSafely() {
         createChannel()
-        val n = buildNotification()
-
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(NOTIFY_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            } else {
-                startForeground(NOTIFY_ID, n)
-            }
-        }.onFailure { Log.e(TAG, "startForeground 失败: ${it.message}") }
+        ServiceHelper.startForegroundWithFallback(
+            service = this,
+            notifyId = NOTIFY_ID,
+            notification = buildNotification(),
+            primaryType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            tag = TAG,
+        )
     }
 
     private fun createChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-            nm.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_ID, "Holler 日志触发", NotificationManager.IMPORTANCE_LOW
-                ).apply { description = "监听系统日志关键词自动喊话" }
-            )
-        }
+        ServiceHelper.ensureNotificationChannel(
+            context = this,
+            channelId = CHANNEL_ID,
+            name = "Holler 日志触发",
+            importance = NotificationManager.IMPORTANCE_LOW,
+            description = "监听系统日志关键词自动喊话",
+        )
     }
 }

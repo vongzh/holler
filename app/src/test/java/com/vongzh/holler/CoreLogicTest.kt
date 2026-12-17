@@ -90,6 +90,13 @@ class CoreLogicTest {
         }
     }
 
+    @Test
+    fun usageName_mapsKnownAndUnknownUsages() {
+        assertEquals("SAFETY", AudioRouteResolver.usageName(AudioRouteResolver.USAGE_SAFETY))
+        assertEquals("EMERGENCY", AudioRouteResolver.usageName(AudioRouteResolver.USAGE_EMERGENCY))
+        assertEquals("99999", AudioRouteResolver.usageName(99999))
+    }
+
     private fun buildWav16kMono(pcm: ByteArray, extraChunk: Pair<String, ByteArray>? = null): ByteArray {
         val fmtBody = ByteArrayOutputStream().apply {
             write(le16(1))       // PCM

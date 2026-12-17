@@ -16,9 +16,9 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.vongzh.holler.audio.dsp.DspChain
+import com.vongzh.holler.audio.dsp.SoundFxSynthesizer
 import com.vongzh.holler.audio.dsp.VoiceEffect
 import com.vongzh.holler.audio.dsp.VoiceEffectBridge
-import com.vongzh.holler.audio.media.HollerMediaEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -76,6 +76,7 @@ class HollerEngine private constructor(private val appContext: Context) {
         appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val defaultStore by lazy { PhraseStore(appContext) }
     private val recordLock = Any()
     private val playMutex = Mutex()
 
@@ -130,6 +131,20 @@ class HollerEngine private constructor(private val appContext: Context) {
             return ((System.currentTimeMillis() - t0) / 1000f).coerceIn(0f, MAX_SECONDS.toFloat())
         }
 
+    /** 当前/最近一次回放音频总时长（秒），供 UI 绘制进度环。 */
+    @Volatile
+    var currentPlayDurationSeconds: Float = 1f
+        private set
+
+    /** 车外播报输出增益缩放 (0.0f ~ 1.0f)，与系统音量条联动控制 AudioTrack 轨音量。 */
+    @Volatile
+    var outputVolume: Float = 0.75f
+        set(value) {
+            val clamped = value.coerceIn(0f, 1f)
+            field = clamped
+            runCatching { activeTrack?.setVolume(clamped) }
+        }
+
     /** 硬件降噪器（若车机系统支持，绑定 audioSessionId 消除风噪胎噪） */
     private var noiseSuppressor: NoiseSuppressor? = null
 
@@ -147,17 +162,8 @@ class HollerEngine private constructor(private val appContext: Context) {
         listeners.remove(l)
     }
 
-    /** 兼容旧代码单个 listener 属性，建议使用 registerListener / unregisterListener */
-    @Deprecated("Use registerListener / unregisterListener for multi-subscriber support")
-    var listener: Listener?
-        get() = listeners.firstOrNull()
-        set(v) {
-            v?.let { listeners.add(it) }
-        }
-
     interface Listener {
         fun onStageChanged(stage: Stage)
-        fun onPhraseResult(message: String)
     }
 
     enum class Stage { IDLE, RECORDING, PLAYING }
@@ -179,15 +185,16 @@ class HollerEngine private constructor(private val appContext: Context) {
         }
     }
 
-    /** 将持久化配置同步进引擎（DSP 效果 / 增益 / AGC）。 */
-    fun syncConfig(store: PhraseStore = PhraseStore(appContext)) {
+    /** 将持久化配置同步进引擎（DSP 效果 / 增益 / AGC / 输出音量）。 */
+    fun syncConfig(store: PhraseStore = defaultStore) {
         setVoiceEffect(store.voiceEffect)
         voiceBridge.gain = store.volumeGain
         voiceBridge.agcEnabled = store.agcEnabled
+        outputVolume = store.outputVolume
     }
 
     /** 重新解析音频输出与输入路由并更新引擎。 */
-    fun refreshRouting(store: PhraseStore = PhraseStore(appContext)): AudioRouteResolver.RouteInfo {
+    fun refreshRouting(store: PhraseStore = defaultStore): AudioRouteResolver.RouteInfo {
         val r = AudioRouteResolver.resolve(
             appContext,
             preferredUsage = store.usageOverride.takeIf { it >= 0 },
@@ -202,7 +209,7 @@ class HollerEngine private constructor(private val appContext: Context) {
     }
 
     /** 确保后台服务/广播冷启动时已加载最新配置与车外路由。 */
-    fun ensureConfigured(store: PhraseStore = PhraseStore(appContext)) {
+    fun ensureConfigured(store: PhraseStore = defaultStore) {
         syncConfig(store)
         if (!routeInitialized) {
             refreshRouting(store)
@@ -216,6 +223,7 @@ class HollerEngine private constructor(private val appContext: Context) {
      */
     private fun requestAudioFocus(focusGain: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            abandonAudioFocus()
             runCatching {
                 val attrsBuilder = AudioAttributes.Builder()
                 AudioRouteResolver.applyUsage(attrsBuilder, usage)
@@ -359,7 +367,6 @@ class HollerEngine private constructor(private val appContext: Context) {
             }, "holler-record").apply { start() }
 
             Log.i(TAG, "开始录音")
-            HollerMediaEngine.get(appContext).setDucking(true)
             notify(Stage.RECORDING)
             true
         } catch (e: Exception) {
@@ -373,22 +380,21 @@ class HollerEngine private constructor(private val appContext: Context) {
             peakLevel = 0
             recordStartedAt = 0L
             abandonAudioFocus()
-            HollerMediaEngine.get(appContext).setDucking(false)
             recording = false
             false
         }
     }
 
     /**
-     * 停止录音 → DSP 变声 → 定向回放。返回录到的字节数（0 表示什么都没录到）。
+     * 停止硬件录音并释放关联资源；返回采集到的缓冲区（可能为 null）。
      */
-    suspend fun stopAndPlay(): Int {
+    private fun releaseRecorder(joinTimeoutMs: Long): ByteArrayOutputStream? {
         val r: AudioRecord?
         val t: Thread?
         val buf: ByteArrayOutputStream?
         val ns: NoiseSuppressor?
         synchronized(recordLock) {
-            if (!recording && record == null) return 0
+            if (!recording && record == null) return null
             recording = false
             r = record
             t = recordThread
@@ -401,23 +407,28 @@ class HollerEngine private constructor(private val appContext: Context) {
             peakLevel = 0
             recordStartedAt = 0L
         }
-
         // 先停止硬件采集，唤醒可能阻塞在 r.read() 的录音线程后再 join
         runCatching {
             if (r?.recordingState == AudioRecord.RECORDSTATE_RECORDING) r.stop()
         }
-        t?.join(800)
-
+        t?.join(joinTimeoutMs)
         runCatching { ns?.release() }
         runCatching { r?.release() }
+        return buf
+    }
 
-        val raw = buf?.toByteArray() ?: ByteArray(0)
+    /**
+     * 停止录音 → DSP 变声 → 定向回放。返回录到的字节数（0 表示什么都没录到）。
+     */
+    suspend fun stopAndPlay(): Int {
+        val buf = releaseRecorder(joinTimeoutMs = 800) ?: return 0
+
+        val raw = buf.toByteArray()
         Log.i(TAG, "录音结束，共 ${raw.size} 字节")
 
         if (raw.size < MIN_VALID_BYTES) {
             Log.w(TAG, "录音过短，忽略")
             abandonAudioFocus()
-            HollerMediaEngine.get(appContext).setDucking(false)
             notify(Stage.IDLE)
             return raw.size
         }
@@ -431,7 +442,6 @@ class HollerEngine private constructor(private val appContext: Context) {
 
         if (pcm.isEmpty()) {
             abandonAudioFocus()
-            HollerMediaEngine.get(appContext).setDucking(false)
             notify(Stage.IDLE)
         } else {
             playPcm(pcm)
@@ -441,30 +451,8 @@ class HollerEngine private constructor(private val appContext: Context) {
 
     /** 放弃本次录音（如手指滑出取消）。 */
     fun cancelRecording() {
-        val r: AudioRecord?
-        val t: Thread?
-        val ns: NoiseSuppressor?
-        synchronized(recordLock) {
-            if (!recording && record == null) return
-            recording = false
-            r = record
-            t = recordThread
-            ns = noiseSuppressor
-            record = null
-            recordThread = null
-            buffer = null
-            noiseSuppressor = null
-            peakLevel = 0
-            recordStartedAt = 0L
-        }
-        runCatching {
-            if (r?.recordingState == AudioRecord.RECORDSTATE_RECORDING) r.stop()
-        }
-        t?.join(500)
-        runCatching { ns?.release() }
-        runCatching { r?.release() }
+        if (releaseRecorder(joinTimeoutMs = 500) == null) return
         abandonAudioFocus()
-        HollerMediaEngine.get(appContext).setDucking(false)
         notify(Stage.IDLE)
         Log.i(TAG, "取消录音")
     }
@@ -493,7 +481,7 @@ class HollerEngine private constructor(private val appContext: Context) {
         withContext(Dispatchers.IO) {
             playing = true
             peakLevel = 0
-            HollerMediaEngine.get(appContext).setDucking(true)
+            currentPlayDurationSeconds = (pcm.size.toFloat() / (SAMPLE_RATE * 2)).coerceAtLeast(0.8f)
             notify(Stage.PLAYING)
 
             // 播放前请求独占临时焦点，防止车内媒体混音或系统静音
@@ -534,6 +522,7 @@ class HollerEngine private constructor(private val appContext: Context) {
                     Log.e(TAG, "AudioTrack 初始化失败: state=${t.state}")
                     return@withContext
                 }
+                runCatching { t.setVolume(outputVolume) }
                 t.play()
                 var off = 0
                 val chunk = 4096
@@ -577,7 +566,6 @@ class HollerEngine private constructor(private val appContext: Context) {
                 peakLevel = 0
                 playing = false
                 abandonAudioFocus()
-                HollerMediaEngine.get(appContext).setDucking(false)
                 notify(Stage.IDLE)
             }
         }
@@ -586,7 +574,7 @@ class HollerEngine private constructor(private val appContext: Context) {
     /** 合成并按当前配置（变声、提示音、重复次数）播报快捷语文本。 */
     suspend fun speakText(
         text: String,
-        store: PhraseStore = PhraseStore(appContext),
+        store: PhraseStore = defaultStore,
         speaker: PhraseSpeaker = PhraseSpeaker.get(appContext),
     ): Boolean {
         val clean = text.trim()
@@ -603,7 +591,7 @@ class HollerEngine private constructor(private val appContext: Context) {
                 rawPcm
             }
         }
-        val chime = if (store.chimeEnabled) chimePcm() else ByteArray(0)
+        val chime = if (store.chimeEnabled) SoundFxSynthesizer.chimePcm() else ByteArray(0)
         val gap = if (store.chimeEnabled) ByteArray(SAMPLE_RATE * 2 * 120 / 1000) else ByteArray(0)
         val singlePhrase = chime + gap + voicePcm
         val repeatGap = ByteArray(SAMPLE_RATE * 2 * 300 / 1000)
@@ -614,6 +602,23 @@ class HollerEngine private constructor(private val appContext: Context) {
         }
         playPcm(combined)
         return true
+    }
+
+    /**
+     * 播报用户设定的默认/优先快捷语（若不存在或 TTS 失败，可选择播放提示音兜底）。
+     */
+    suspend fun speakLaunchPhrase(
+        store: PhraseStore = defaultStore,
+        speaker: PhraseSpeaker = PhraseSpeaker.get(appContext),
+        fallbackBeepHz: Double? = null,
+    ): Boolean {
+        val target = store.resolvePreferredPhrase()
+        val spoken = if (target != null) speakText(target.text, store, speaker) else false
+        if (!spoken && fallbackBeepHz != null) {
+            ensureConfigured(store)
+            playHintBeep(fallbackBeepHz)
+        }
+        return spoken
     }
 
     // ------------------------------------------------------------------
@@ -640,133 +645,13 @@ class HollerEngine private constructor(private val appContext: Context) {
         return (max * 100 / Short.MAX_VALUE).coerceIn(0, 100)
     }
 
-    /** 生成测试音（正弦波），用于验证车外喇叭通路。 */
-    fun tonePcm(freqHz: Double = 440.0, seconds: Double = 1.5): ByteArray {
-        val total = (SAMPLE_RATE * seconds).toInt()
-        val out = ByteArray(total * 2)
-        for (i in 0 until total) {
-            val t = i.toDouble() / total
-            val env = when {
-                t < 0.05 -> t / 0.05
-                t > 0.95 -> (1.0 - t) / 0.05
-                else -> 1.0
-            }
-            val v = kotlin.math.sin(2 * Math.PI * freqHz * i / SAMPLE_RATE) * 0.6 * env * Short.MAX_VALUE
-            val s = v.toInt().toShort()
-            out[i * 2] = (s.toInt() and 0xFF).toByte()
-            out[i * 2 + 1] = ((s.toInt() shr 8) and 0xFF).toByte()
-        }
-        return out
-    }
+    suspend fun playTone() = playPcm(SoundFxSynthesizer.tonePcm())
 
-    suspend fun playTone() = playPcm(tonePcm())
+    suspend fun playChime() = playPcm(SoundFxSynthesizer.chimePcm())
 
-    /** 生成车规「叮咚」双音提示音（类似理想/小鹏车机广播前导音：高音 880Hz + 1175Hz），更加优雅礼貌。 */
-    fun chimePcm(): ByteArray {
-        val part1 = DspChain.beep(seconds = 0.14, freqHz = 784.0) // G5
-        val silence = ByteArray((SAMPLE_RATE * 0.04 * 2).toInt())
-        val part2 = DspChain.beep(seconds = 0.22, freqHz = 1046.5) // C6
-        return part1 + silence + part2
-    }
-
-    suspend fun playChime() = playPcm(chimePcm())
-
-    /** 车外短鸣笛音效（双音频和弦鸣笛：400Hz + 500Hz），温和提示前车起步。 */
-    fun hornPcm(seconds: Double = 0.35): ByteArray {
-        val total = (SAMPLE_RATE * seconds).toInt()
-        val out = ByteArray(total * 2)
-        for (i in 0 until total) {
-            val t = i.toDouble() / total
-            val env = when {
-                t < 0.05 -> t / 0.05
-                t > 0.90 -> (1.0 - t) / 0.10
-                else -> 1.0
-            }
-            val v1 = kotlin.math.sin(2 * Math.PI * 400.0 * i / SAMPLE_RATE)
-            val v2 = kotlin.math.sin(2 * Math.PI * 500.0 * i / SAMPLE_RATE)
-            val sample = (v1 * 0.5 + v2 * 0.5) * 0.65 * env * Short.MAX_VALUE
-            val s = sample.toInt().toShort()
-            out[i * 2] = (s.toInt() and 0xFF).toByte()
-            out[i * 2 + 1] = ((s.toInt() shr 8) and 0xFF).toByte()
-        }
-        return out
-    }
-
-    /** 警示蜂鸣音效（高亢断续哔哔警示：800Hz / 1200Hz 切换）。 */
-    fun sirenPcm(cycles: Int = 3): ByteArray {
-        var result = ByteArray(0)
-        for (c in 0 until cycles) {
-            val high = DspChain.beep(seconds = 0.12, freqHz = 1200.0)
-            val silence = ByteArray((SAMPLE_RATE * 0.04 * 2).toInt())
-            val low = DspChain.beep(seconds = 0.12, freqHz = 800.0)
-            result += high + silence + low + silence
-        }
-        return result
-    }
-
-    /** 倒车提示蜂鸣（标准汽车倒车雷达节奏：连续叮叮声）。 */
-    fun reverseWarningPcm(beeps: Int = 3): ByteArray {
-        var result = ByteArray(0)
-        for (i in 0 until beeps) {
-            val b = DspChain.beep(seconds = 0.15, freqHz = 950.0)
-            val gap = ByteArray((SAMPLE_RATE * 0.15 * 2).toInt())
-            result += b + gap
-        }
-        return result
-    }
-
-    /** 口哨/呼哨音效（频率向上扫频，用于趣味互动）。 */
-    fun whistlePcm(seconds: Double = 0.6): ByteArray {
-        val total = (SAMPLE_RATE * seconds).toInt()
-        val out = ByteArray(total * 2)
-        var phase = 0.0
-        for (i in 0 until total) {
-            val t = i.toDouble() / total
-            val env = when {
-                t < 0.1 -> t / 0.1
-                t > 0.85 -> (1.0 - t) / 0.15
-                else -> 1.0
-            }
-            // 频率从 800Hz 扫频到 1800Hz
-            val freq = 800.0 + 1000.0 * (t * t)
-            phase += 2 * Math.PI * freq / SAMPLE_RATE
-            val sample = kotlin.math.sin(phase) * 0.6 * env * Short.MAX_VALUE
-            val s = sample.toInt().toShort()
-            out[i * 2] = (s.toInt() and 0xFF).toByte()
-            out[i * 2 + 1] = ((s.toInt() shr 8) and 0xFF).toByte()
-        }
-        return out
-    }
-
-    /** 趣味鸭叫声（快速下滑扫频 + 丰富鼻音谐波，用于互动与避让行人）。 */
-    fun duckPcm(seconds: Double = 0.42): ByteArray {
-        val total = (SAMPLE_RATE * seconds).toInt()
-        val out = ByteArray(total * 2)
-        var phase = 0.0
-        for (i in 0 until total) {
-            val t = i.toDouble() / total
-            val env = when {
-                t < 0.08 -> t / 0.08
-                t > 0.80 -> (1.0 - t) / 0.20
-                else -> 1.0
-            }
-            val freq = 430.0 - 150.0 * (t * 1.3).coerceAtMost(1.0)
-            phase += 2 * Math.PI * freq / SAMPLE_RATE
-            val base = kotlin.math.sin(phase)
-            val harmonic1 = kotlin.math.sin(phase * 2.2) * 0.45
-            val harmonic2 = kotlin.math.sin(phase * 3.6) * 0.25
-            val nasal = kotlin.math.sin(phase * 5.0) * 0.15
-            val sample = (base + harmonic1 + harmonic2 + nasal) * 0.55 * env * Short.MAX_VALUE
-            val s = sample.toInt().coerceIn(-32768, 32767).toShort()
-            out[i * 2] = (s.toInt() and 0xFF).toByte()
-            out[i * 2 + 1] = ((s.toInt() shr 8) and 0xFF).toByte()
-        }
-        return out
-    }
-
-    /** 播放一段不等长的提示音（用于状态反馈）。 */
+    /** 播放一段提示音（用于状态反馈）。 */
     suspend fun playHintBeep(freqHz: Double = 880.0) =
-        playPcm(DspChain.beep(seconds = 0.12, freqHz = freqHz))
+        playPcm(SoundFxSynthesizer.beep(seconds = 0.12, freqHz = freqHz))
 
     /** 当前 DSP 链参数描述，供诊断面板显示。 */
     fun dspDescription(): String =

@@ -10,7 +10,6 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -20,9 +19,6 @@ import android.view.ViewConfiguration
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
-import androidx.core.content.ContextCompat
-import com.vongzh.holler.R
-import com.vongzh.holler.audio.dsp.VoiceEffect
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -46,12 +42,6 @@ class FloatingTalkView(context: Context) : View(context) {
     enum class Mode {
         COLLAPSED,     // 贴边悬浮图标（全屏自由拖动，边缘贴边，轻触展开）
         EXPANDED,      // 展开双功能控制面板（快速喊话 + 快捷语音）
-
-        // 向后兼容保留
-        DOCKED_TOP,
-        DOCKED_LEFT,
-        DOCKED_RIGHT,
-        ORB
     }
 
     /**
@@ -105,13 +95,6 @@ class FloatingTalkView(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = v * density
 
-    /** 软件原生应用图标 */
-    private val appIconDrawable: Drawable? by lazy {
-        runCatching {
-            context.packageManager.getApplicationIcon(context.packageName)
-        }.getOrNull() ?: ContextCompat.getDrawable(context, R.mipmap.ic_launcher_round)
-    }
-
     /** 悬浮图标基准尺寸 (dp) - 方案 1 特斯拉/小鹏天玑极简一体微晶纯纽定稿 (48 × 48dp) */
     var iconSizeDp: Int = 48
         set(v) {
@@ -126,8 +109,6 @@ class FloatingTalkView(context: Context) : View(context) {
             invalidate()
         }
 
-    val topBarWidthPx: Int get() = dp(232f).toInt()
-    val topBarHeightPx: Int get() = dp(38f).toInt()
     val dockedWidthPx: Int get() = when (dockStyle) {
         DockStyle.MINI_PILL -> dp(58f).toInt()
         DockStyle.EDGE_TAB -> dp(44f).toInt()
@@ -178,13 +159,6 @@ class FloatingTalkView(context: Context) : View(context) {
             }
         }
 
-    /** 变声效果 */
-    var effect: VoiceEffect = VoiceEffect.NATIVE
-        set(v) {
-            field = v
-            invalidate()
-        }
-
     /** 预设快捷语列表 */
     var phraseList: List<String> = emptyList()
         set(v) {
@@ -217,10 +191,6 @@ class FloatingTalkView(context: Context) : View(context) {
             invalidate()
         }
 
-    /** 兼容字段 */
-    var dockMode: Int = 1
-    var autoDock: Boolean = true
-
     // 回调事件
     var onWindowLayout: ((width: Int, height: Int, x: Int, y: Int) -> Unit)? = null
     var onSavePosition: ((x: Int, y: Int) -> Unit)? = null
@@ -228,15 +198,21 @@ class FloatingTalkView(context: Context) : View(context) {
     var onEndTalk: (() -> Unit)? = null
     var onSpeakPhrase: ((text: String?) -> Unit)? = null
 
-    // 绘图画笔
+    // 绘图画笔与热路径复用对象（避免 onDraw 60fps 频繁分配引发 GC）
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
     private val chipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val chipStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val slitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+    private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val hornFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -249,6 +225,23 @@ class FloatingTalkView(context: Context) : View(context) {
     private val subTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         letterSpacing = 0.01f
     }
+    private val tmpRect = RectF()
+    private val tmpRect2 = RectF()
+    private val tmpPath = Path()
+
+    // Shader 缓存，避免每帧重建 LinearGradient
+    private var cachedBgKey = 0L
+    private var cachedBgShader: LinearGradient? = null
+    private var cachedStrokeKey = 0L
+    private var cachedStrokeShader: LinearGradient? = null
+    private var cachedDividerKey = 0L
+    private var cachedDividerShader: LinearGradient? = null
+    private var cachedStateFillKey = 0L
+    private var cachedStateFillShader: LinearGradient? = null
+    private var cachedStateStrokeKey = 0L
+    private var cachedStateStrokeShader: LinearGradient? = null
+    private var cachedBadgeKey = 0L
+    private var cachedBadgeShader: LinearGradient? = null
 
     // 交互状态追踪
     private var pressedZone = 0 // 0=None, 1=Left Talk Keypad, 2=Right Phrase Keypad, 3=Close Button, 4=Switch Phrase Button
@@ -348,6 +341,114 @@ class FloatingTalkView(context: Context) : View(context) {
      * 特点：彻底剔除双层内圈与靶心结构，单层贯通微晶陶瓷质感，
      * 图标大比例居中，线条饱满，纯粹、高级、克制。
      */
+    // ------------------------------------------------------------------
+    // 绘图辅助（Shader 缓存 + 颜色映射 + 文本截断）
+    // ------------------------------------------------------------------
+
+    private fun emblemColor(): Int = when (state) {
+        1, 2 -> 0xFFFFFFFF.toInt()
+        else -> if (isDarkTheme) DARK_IDLE else LIGHT_IDLE
+    }
+
+    private fun slitColor(): Int = when (state) {
+        1, 2 -> 0x55000000.toInt()
+        else -> if (isDarkTheme) 0xFF0D141E.toInt() else 0xFFFFFFFF.toInt()
+    }
+
+    private fun getGlassBgShader(top: Float, bottom: Float): LinearGradient {
+        val key = (if (isDarkTheme) 1L else 0L) or
+            (top.toBits().toLong() shl 1) xor (bottom.toBits().toLong() shl 32)
+        cachedBgShader?.let { if (cachedBgKey == key) return it }
+        return LinearGradient(
+            0f, top, 0f, bottom,
+            if (isDarkTheme) intArrayOf(DARK_BG_START, DARK_BG_END)
+            else intArrayOf(LIGHT_BG_START, LIGHT_BG_END),
+            null,
+            Shader.TileMode.CLAMP,
+        ).also {
+            cachedBgKey = key
+            cachedBgShader = it
+        }
+    }
+
+    private fun getGlassStrokeShader(top: Float, bottom: Float): LinearGradient {
+        val key = (if (isDarkTheme) 1L else 0L) or
+            (top.toBits().toLong() shl 1) xor (bottom.toBits().toLong() shl 32)
+        cachedStrokeShader?.let { if (cachedStrokeKey == key) return it }
+        return LinearGradient(
+            0f, top, 0f, bottom,
+            if (isDarkTheme) intArrayOf(DARK_STROKE_TOP, DARK_STROKE_BOT)
+            else intArrayOf(LIGHT_STROKE_TOP, LIGHT_STROKE_BOT),
+            null,
+            Shader.TileMode.CLAMP,
+        ).also {
+            cachedStrokeKey = key
+            cachedStrokeShader = it
+        }
+    }
+
+    private fun getDockedFillShader(x0: Float, y0: Float, x1: Float, y1: Float, top: Float, bottom: Float): LinearGradient {
+        if (state != 1 && state != 2) return getGlassBgShader(top, bottom)
+        val key = (state.toLong() shl 60) or (if (isDarkTheme) 1L else 0L) or
+            (x0.toBits().toLong() shl 1) xor (y0.toBits().toLong() shl 17) xor
+            (x1.toBits().toLong() shl 33) xor (y1.toBits().toLong() shl 47)
+        cachedStateFillShader?.let { if (cachedStateFillKey == key) return it }
+        val colors = when (state) {
+            1 -> if (isDarkTheme) intArrayOf(DARK_REC_START, DARK_REC_END) else intArrayOf(LIGHT_REC_START, LIGHT_REC_END)
+            else -> if (isDarkTheme) intArrayOf(DARK_PLAY_START, DARK_PLAY_END) else intArrayOf(LIGHT_PLAY_START, LIGHT_PLAY_END)
+        }
+        return LinearGradient(x0, y0, x1, y1, colors, null, Shader.TileMode.CLAMP).also {
+            cachedStateFillKey = key
+            cachedStateFillShader = it
+        }
+    }
+
+    private fun getActiveCapsuleStrokeShader(w: Float, isRecording: Boolean): LinearGradient {
+        val key = ((if (isRecording) 1L else 2L) shl 60) or (if (isDarkTheme) 1L else 0L) or (w.toBits().toLong() shl 2)
+        cachedStateStrokeShader?.let { if (cachedStateStrokeKey == key) return it }
+        val colors = if (isRecording) {
+            if (isDarkTheme) intArrayOf(0x99E11D48.toInt(), 0x4DE11D48.toInt())
+            else intArrayOf(0x80E11D48.toInt(), 0x33E11D48.toInt())
+        } else {
+            if (isDarkTheme) intArrayOf(0x990284C7.toInt(), 0x4D0284C7.toInt())
+            else intArrayOf(0x800284C7.toInt(), 0x330284C7.toInt())
+        }
+        return LinearGradient(0f, 0f, w, 0f, colors, null, Shader.TileMode.CLAMP).also {
+            cachedStateStrokeKey = key
+            cachedStateStrokeShader = it
+        }
+    }
+
+    private fun getBadgeShader(cx: Float, cy: Float, radius: Float, isRecording: Boolean): LinearGradient {
+        val key = ((if (isRecording) 1L else 2L) shl 60) or
+            (cx.toBits().toLong() shl 1) xor (cy.toBits().toLong() shl 21) xor (radius.toBits().toLong() shl 41)
+        cachedBadgeShader?.let { if (cachedBadgeKey == key) return it }
+        val colors = if (isRecording) {
+            intArrayOf(0xFFF43F5E.toInt(), 0xFFE11D48.toInt())
+        } else {
+            intArrayOf(0xFF38BDF8.toInt(), 0xFF0284C7.toInt())
+        }
+        return LinearGradient(
+            cx - radius, cy - radius, cx + radius, cy + radius,
+            colors, null, Shader.TileMode.CLAMP,
+        ).also {
+            cachedBadgeKey = key
+            cachedBadgeShader = it
+        }
+    }
+
+    private fun recordingRimColor(): Int =
+        if (isDarkTheme) 0x80E11D48.toInt() else 0x66E11D48.toInt()
+
+    private fun ellipsize(text: String, maxWidth: Float): String {
+        if (textPaint.measureText(text) <= maxWidth) return text
+        var trimmed = text
+        while (trimmed.isNotEmpty() && textPaint.measureText("$trimmed...") > maxWidth) {
+            trimmed = trimmed.dropLast(1)
+        }
+        return "$trimmed..."
+    }
+
     private fun drawTeslaPebble(canvas: Canvas, w: Float, h: Float) {
         val cx = w / 2f
         val cy = h / 2f
@@ -355,13 +456,10 @@ class FloatingTalkView(context: Context) : View(context) {
 
         // (1) 真实悬浮软羽化双层阴影 (高级悬浮景深)
         val shadowAlpha = if (isDarkTheme) 0x48000000 else 0x1A000000
-        val p1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = shadowAlpha
-        }
-        canvas.drawCircle(cx, cy + dp(2.2f), r + dp(0.8f), p1)
-        p1.color = (shadowAlpha and 0x00FFFFFF) or (if (isDarkTheme) 0x2A000000 else 0x10000000)
-        canvas.drawCircle(cx, cy + dp(1.0f), r, p1)
+        shadowPaint.color = shadowAlpha
+        canvas.drawCircle(cx, cy + dp(2.2f), r + dp(0.8f), shadowPaint)
+        shadowPaint.color = (shadowAlpha and 0x00FFFFFF) or (if (isDarkTheme) 0x2A000000 else 0x10000000)
+        canvas.drawCircle(cx, cy + dp(1.0f), r, shadowPaint)
 
         // (2) 状态呼吸微光外晕 (待命翡翠微光，录音珊瑚红微光) - 驱动柔和呼吸动效
         when (state) {
@@ -386,56 +484,27 @@ class FloatingTalkView(context: Context) : View(context) {
         }
 
         // (3) 单层微晶陶瓷圆盘底座 (纯净一体，绝无任何同心内圈)
-        val bgShader = when (state) {
-            1 -> LinearGradient(
-                cx, cy - r, cx, cy + r,
-                if (isDarkTheme) intArrayOf(DARK_REC_START, DARK_REC_END)
-                else intArrayOf(LIGHT_REC_START, LIGHT_REC_END),
-                null, Shader.TileMode.CLAMP
-            )
-            2 -> LinearGradient(
-                cx, cy - r, cx, cy + r,
-                if (isDarkTheme) intArrayOf(DARK_PLAY_START, DARK_PLAY_END)
-                else intArrayOf(LIGHT_PLAY_START, LIGHT_PLAY_END),
-                null, Shader.TileMode.CLAMP
-            )
-            else -> LinearGradient(
-                cx, cy - r, cx, cy + r,
-                if (isDarkTheme) intArrayOf(DARK_BG_START, DARK_BG_END)
-                else intArrayOf(LIGHT_BG_START, LIGHT_BG_END),
-                null, Shader.TileMode.CLAMP
-            )
-        }
-        fillPaint.shader = bgShader
+        fillPaint.shader = getDockedFillShader(cx, cy - r, cx, cy + r, cy - r, cy + r)
         canvas.drawCircle(cx, cy, r, fillPaint)
         fillPaint.shader = null
 
         // (4) 精致对讲车规 2-AC 麦克风图标 (居中、纯粹、高清晰)
-        val emblemCol = when (state) {
-            1, 2 -> 0xFFFFFFFF.toInt()
-            else -> if (isDarkTheme) DARK_IDLE else LIGHT_IDLE
-        }
-        val slitCol = when (state) {
-            1, 2 -> 0x55000000.toInt()
-            else -> if (isDarkTheme) 0xFF0D141E.toInt() else 0xFFFFFFFF.toInt()
-        }
-        // 图标大小动态按 28/48 比例自适应（48dp 规格下为 28dp，黄金留白 10dp）
         val micSize = minOf(w, h) * (28f / 48f)
-        drawIcon2AC(canvas, cx, cy, size = micSize, color = emblemCol, slitColor = slitCol)
+        drawIcon2AC(canvas, cx, cy, size = micSize, color = emblemColor(), slitColor = slitColor())
 
         // (5) 外轮廓车规钛金/微光高光描边 (1.0dp)
-        val strokeShader = when (state) {
-            1 -> LinearGradient(
-                cx, cy - r, cx, cy + r,
-                intArrayOf(0x99FFFFFF.toInt(), 0x33FFFFFF.toInt()),
-                null, Shader.TileMode.CLAMP
-            )
-            else -> LinearGradient(
-                cx, cy - r, cx, cy + r,
-                if (isDarkTheme) intArrayOf(DARK_STROKE_TOP, DARK_STROKE_BOT)
-                else intArrayOf(LIGHT_STROKE_TOP, LIGHT_STROKE_BOT),
-                null, Shader.TileMode.CLAMP
-            )
+        val strokeShader = if (state == 1) {
+            cachedStateStrokeShader?.takeIf { cachedStateStrokeKey == ((3L shl 60) or r.toBits().toLong()) }
+                ?: LinearGradient(
+                    cx, cy - r, cx, cy + r,
+                    intArrayOf(0x99FFFFFF.toInt(), 0x33FFFFFF.toInt()),
+                    null, Shader.TileMode.CLAMP,
+                ).also {
+                    cachedStateStrokeKey = (3L shl 60) or r.toBits().toLong()
+                    cachedStateStrokeShader = it
+                }
+        } else {
+            getGlassStrokeShader(cy - r, cy + r)
         }
         strokePaint.shader = strokeShader
         strokePaint.color = 0
@@ -445,7 +514,7 @@ class FloatingTalkView(context: Context) : View(context) {
 
         // 录音态时，外圈加上细腻的珊瑚红微光描边
         if (state == 1) {
-            strokePaint.color = if (isDarkTheme) 0x80E11D48.toInt() else 0x66E11D48.toInt()
+            strokePaint.color = recordingRimColor()
             strokePaint.strokeWidth = dp(1.0f)
             canvas.drawCircle(cx, cy, r - dp(0.5f), strokePaint)
         }
@@ -457,90 +526,57 @@ class FloatingTalkView(context: Context) : View(context) {
      * 宽屏车机视觉极度协调，单层微晶磨砂底，绝无内圈！
      */
     private fun drawLiAutoMiniCapsule(canvas: Canvas, w: Float, h: Float) {
-        val rect = RectF(dp(2.0f), dp(2.0f), w - dp(2.0f), h - dp(2.0f))
+        tmpRect.set(dp(2.0f), dp(2.0f), w - dp(2.0f), h - dp(2.0f))
+        val rect = tmpRect
         val r = rect.height() / 2f
         val cx = w / 2f
         val cy = h / 2f
 
         // (1) 软景深外阴影
-        val shadowAlpha = if (isDarkTheme) 0x48000000 else 0x18000000
-        val p1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = shadowAlpha
-        }
-        val shadowRect = RectF(rect.left, rect.top + dp(2f), rect.right, rect.bottom + dp(3.5f))
-        canvas.drawRoundRect(shadowRect, r, r, p1)
+        shadowPaint.color = if (isDarkTheme) 0x48000000 else 0x18000000
+        tmpRect2.set(rect.left, rect.top + dp(2f), rect.right, rect.bottom + dp(3.5f))
+        canvas.drawRoundRect(tmpRect2, r, r, shadowPaint)
 
         // (2) 状态呼吸微光
         when (state) {
             1 -> {
                 accentPaint.color = if (isDarkTheme) 0x55E11D48.toInt() else 0x3DE11D48.toInt()
-                canvas.drawRoundRect(RectF(rect.left - dp(2f), rect.top - dp(2f), rect.right + dp(2f), rect.bottom + dp(2f)), r + dp(2f), r + dp(2f), accentPaint)
+                tmpRect2.set(rect.left - dp(2f), rect.top - dp(2f), rect.right + dp(2f), rect.bottom + dp(2f))
+                canvas.drawRoundRect(tmpRect2, r + dp(2f), r + dp(2f), accentPaint)
             }
             2 -> {
                 accentPaint.color = if (isDarkTheme) 0x550284C7.toInt() else 0x3D0284C7.toInt()
-                canvas.drawRoundRect(RectF(rect.left - dp(2f), rect.top - dp(2f), rect.right + dp(2f), rect.bottom + dp(2f)), r + dp(2f), r + dp(2f), accentPaint)
+                tmpRect2.set(rect.left - dp(2f), rect.top - dp(2f), rect.right + dp(2f), rect.bottom + dp(2f))
+                canvas.drawRoundRect(tmpRect2, r + dp(2f), r + dp(2f), accentPaint)
             }
             else -> {
                 accentPaint.color = if (isDarkTheme) 0x201AE5A3.toInt() else 0x1400A86B.toInt()
-                canvas.drawRoundRect(RectF(rect.left - dp(1.5f), rect.top - dp(1.5f), rect.right + dp(1.5f), rect.bottom + dp(1.5f)), r + dp(1.5f), r + dp(1.5f), accentPaint)
+                tmpRect2.set(rect.left - dp(1.5f), rect.top - dp(1.5f), rect.right + dp(1.5f), rect.bottom + dp(1.5f))
+                canvas.drawRoundRect(tmpRect2, r + dp(1.5f), r + dp(1.5f), accentPaint)
             }
         }
 
         // (3) 单层微晶陶瓷小胶囊底座 (单层贯通，纯净无内圈)
-        val bgShader = when (state) {
-            1 -> LinearGradient(
-                rect.left, rect.top, rect.right, rect.bottom,
-                if (isDarkTheme) intArrayOf(DARK_REC_START, DARK_REC_END)
-                else intArrayOf(LIGHT_REC_START, LIGHT_REC_END),
-                null, Shader.TileMode.CLAMP
-            )
-            2 -> LinearGradient(
-                rect.left, rect.top, rect.right, rect.bottom,
-                if (isDarkTheme) intArrayOf(DARK_PLAY_START, DARK_PLAY_END)
-                else intArrayOf(LIGHT_PLAY_START, LIGHT_PLAY_END),
-                null, Shader.TileMode.CLAMP
-            )
-            else -> LinearGradient(
-                0f, rect.top, 0f, rect.bottom,
-                if (isDarkTheme) intArrayOf(DARK_BG_START, DARK_BG_END)
-                else intArrayOf(LIGHT_BG_START, LIGHT_BG_END),
-                null, Shader.TileMode.CLAMP
-            )
-        }
-        fillPaint.shader = bgShader
+        fillPaint.shader = getDockedFillShader(rect.left, rect.top, rect.right, rect.bottom, rect.top, rect.bottom)
         canvas.drawRoundRect(rect, r, r, fillPaint)
         fillPaint.shader = null
 
         // (4) 居中 2-AC 麦克风图标 (与小胶囊纵横比完美契合)
-        val emblemCol = when (state) {
-            1, 2 -> 0xFFFFFFFF.toInt()
-            else -> if (isDarkTheme) DARK_IDLE else LIGHT_IDLE
-        }
-        val slitCol = when (state) {
-            1, 2 -> 0x55000000.toInt()
-            else -> if (isDarkTheme) 0xFF0D141E.toInt() else 0xFFFFFFFF.toInt()
-        }
-        drawIcon2AC(canvas, cx, cy, size = dp(25f), color = emblemCol, slitColor = slitCol)
+        drawIcon2AC(canvas, cx, cy, size = dp(25f), color = emblemColor(), slitColor = slitColor())
 
         // (5) 外轮廓钛金微光描边
-        val strokeShader = LinearGradient(
-            0f, rect.top, 0f, rect.bottom,
-            if (isDarkTheme) intArrayOf(DARK_STROKE_TOP, DARK_STROKE_BOT)
-            else intArrayOf(LIGHT_STROKE_TOP, LIGHT_STROKE_BOT),
-            null, Shader.TileMode.CLAMP
-        )
-        strokePaint.shader = strokeShader
+        strokePaint.shader = getGlassStrokeShader(rect.top, rect.bottom)
         strokePaint.strokeWidth = dp(1.0f)
         val inset = dp(0.5f)
-        canvas.drawRoundRect(RectF(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset), r - inset, r - inset, strokePaint)
+        tmpRect2.set(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset)
+        canvas.drawRoundRect(tmpRect2, r - inset, r - inset, strokePaint)
         strokePaint.shader = null
 
         // 录音态时，外圈加上细腻的珊瑚红微光描边
         if (state == 1) {
-            strokePaint.color = if (isDarkTheme) 0x80E11D48.toInt() else 0x66E11D48.toInt()
+            strokePaint.color = recordingRimColor()
             strokePaint.strokeWidth = dp(1.0f)
-            canvas.drawRoundRect(RectF(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset), r - inset, r - inset, strokePaint)
+            canvas.drawRoundRect(tmpRect2, r - inset, r - inset, strokePaint)
         }
     }
 
@@ -553,74 +589,46 @@ class FloatingTalkView(context: Context) : View(context) {
         val cx = w / 2f
         val cy = h / 2f
         val r = dp(20f)
-        val rect = RectF(0f, dp(2.0f), w, h - dp(2.0f))
+        val top = dp(2.0f)
+        val bottom = h - dp(2.0f)
 
         // 使用 Path 绘制贴边半圆角（靠右侧时左边全圆角右边平直，靠左侧时右边全圆角左边平直）
-        val path = Path().apply {
+        val path = tmpPath.apply {
+            reset()
             if (isDockedLeft) {
-                // 左侧平直贴屏，右侧 R20 圆角
-                moveTo(0f, rect.top)
-                lineTo(w - r, rect.top)
-                arcTo(RectF(w - 2 * r, rect.top, w, rect.top + 2 * r), -90f, 90f, false)
-                lineTo(w, rect.bottom - r)
-                arcTo(RectF(w - 2 * r, rect.bottom - 2 * r, w, rect.bottom), 0f, 90f, false)
-                lineTo(0f, rect.bottom)
+                moveTo(0f, top)
+                lineTo(w - r, top)
+                tmpRect2.set(w - 2 * r, top, w, top + 2 * r)
+                arcTo(tmpRect2, -90f, 90f, false)
+                lineTo(w, bottom - r)
+                tmpRect2.set(w - 2 * r, bottom - 2 * r, w, bottom)
+                arcTo(tmpRect2, 0f, 90f, false)
+                lineTo(0f, bottom)
                 close()
             } else {
-                // 右侧平直贴屏，左侧 R20 圆角
-                moveTo(w, rect.top)
-                lineTo(r, rect.top)
-                arcTo(RectF(0f, rect.top, 2 * r, rect.top + 2 * r), -90f, -90f, false)
-                lineTo(0f, rect.bottom - r)
-                arcTo(RectF(0f, rect.bottom - 2 * r, 2 * r, rect.bottom), 180f, -90f, false)
-                lineTo(w, rect.bottom)
+                moveTo(w, top)
+                lineTo(r, top)
+                tmpRect2.set(0f, top, 2 * r, top + 2 * r)
+                arcTo(tmpRect2, -90f, -90f, false)
+                lineTo(0f, bottom - r)
+                tmpRect2.set(0f, bottom - 2 * r, 2 * r, bottom)
+                arcTo(tmpRect2, 180f, -90f, false)
+                lineTo(w, bottom)
                 close()
             }
         }
 
         // (1) 软景深阴影
-        val shadowAlpha = if (isDarkTheme) 0x48000000 else 0x18000000
-        val p1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = shadowAlpha
-        }
-        canvas.drawPath(path, p1)
+        shadowPaint.color = if (isDarkTheme) 0x48000000 else 0x18000000
+        canvas.drawPath(path, shadowPaint)
 
         // (2) 单层微晶陶瓷底座
-        val bgShader = when (state) {
-            1 -> LinearGradient(
-                0f, 0f, w, 0f,
-                if (isDarkTheme) intArrayOf(DARK_REC_START, DARK_REC_END)
-                else intArrayOf(LIGHT_REC_START, LIGHT_REC_END),
-                null, Shader.TileMode.CLAMP
-            )
-            2 -> LinearGradient(
-                0f, 0f, w, 0f,
-                if (isDarkTheme) intArrayOf(DARK_PLAY_START, DARK_PLAY_END)
-                else intArrayOf(LIGHT_PLAY_START, LIGHT_PLAY_END),
-                null, Shader.TileMode.CLAMP
-            )
-            else -> LinearGradient(
-                0f, rect.top, 0f, rect.bottom,
-                if (isDarkTheme) intArrayOf(DARK_BG_START, DARK_BG_END)
-                else intArrayOf(LIGHT_BG_START, LIGHT_BG_END),
-                null, Shader.TileMode.CLAMP
-            )
-        }
-        fillPaint.shader = bgShader
+        fillPaint.shader = getDockedFillShader(0f, 0f, w, 0f, top, bottom)
         canvas.drawPath(path, fillPaint)
         fillPaint.shader = null
 
         // (3) 居中 2-AC 麦克风图标
-        val emblemCol = when (state) {
-            1, 2 -> 0xFFFFFFFF.toInt()
-            else -> if (isDarkTheme) DARK_IDLE else LIGHT_IDLE
-        }
-        val slitCol = when (state) {
-            1, 2 -> 0x55000000.toInt()
-            else -> if (isDarkTheme) 0xFF0D141E.toInt() else 0xFFFFFFFF.toInt()
-        }
-        drawIcon2AC(canvas, cx, cy, size = dp(24f), color = emblemCol, slitColor = slitCol)
+        drawIcon2AC(canvas, cx, cy, size = dp(24f), color = emblemColor(), slitColor = slitColor())
 
         // (4) 外轮廓钛金微光描边
         strokePaint.shader = null
@@ -630,7 +638,7 @@ class FloatingTalkView(context: Context) : View(context) {
 
         // 录音态时，加上细腻的珊瑚红微光描边
         if (state == 1) {
-            strokePaint.color = if (isDarkTheme) 0x80E11D48.toInt() else 0x66E11D48.toInt()
+            strokePaint.color = recordingRimColor()
             strokePaint.strokeWidth = dp(1.0f)
             canvas.drawPath(path, strokePaint)
         }
@@ -652,24 +660,16 @@ class FloatingTalkView(context: Context) : View(context) {
 
         // 1. 拾音头胶囊主体 (圆角矩形 x=18..30, y=9..29, rx=6)
         accentPaint.color = color
-        val bodyRect = RectF(
-            cx - 6f * s,
-            cy - 15f * s,
-            cx + 6f * s,
-            cy + 5f * s
-        )
-        canvas.drawRoundRect(bodyRect, 6f * s, 6f * s, accentPaint)
+        tmpRect2.set(cx - 6f * s, cy - 15f * s, cx + 6f * s, cy + 5f * s)
+        canvas.drawRoundRect(tmpRect2, 6f * s, 6f * s, accentPaint)
 
         // 2. 双声学细缝切线 (来自 2-C，微拟物透气孔)
-        val slitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = slitColor ?: if (color == 0xFFFFFFFF.toInt()) {
-                0x55000000.toInt()
-            } else {
-                if (isDarkTheme) 0xFF0D141E.toInt() else 0xFFFFFFFF.toInt()
-            }
-            strokeWidth = maxOf(dp(1.0f), 1.8f * s)
-            strokeCap = Paint.Cap.ROUND
+        slitPaint.color = slitColor ?: if (color == 0xFFFFFFFF.toInt()) {
+            0x55000000.toInt()
+        } else {
+            if (isDarkTheme) 0xFF0D141E.toInt() else 0xFFFFFFFF.toInt()
         }
+        slitPaint.strokeWidth = maxOf(dp(1.0f), 1.8f * s)
         val slitHalfW = 3.5f * s
         val slit1Y = cy - 7.5f * s
         val slit2Y = cy - 2.5f * s
@@ -681,41 +681,22 @@ class FloatingTalkView(context: Context) : View(context) {
         iconPaint.strokeWidth = maxOf(dp(1.5f), 3.0f * s)
         iconPaint.style = Paint.Style.STROKE
         iconPaint.strokeCap = Paint.Cap.ROUND
-        val cradleRect = RectF(
-            cx - 12f * s,
-            cy - 1f * s,
-            cx + 12f * s,
-            cy + 11f * s
-        )
-        canvas.drawArc(cradleRect, 0f, 180f, false, iconPaint)
+        tmpRect2.set(cx - 12f * s, cy - 1f * s, cx + 12f * s, cy + 11f * s)
+        canvas.drawArc(tmpRect2, 0f, 180f, false, iconPaint)
 
         // 4. 精巧立柱把手 (自托架底 cy+11s 向下延伸 7s 到 cy+18s, 纯粹直立短柄)
         canvas.drawLine(cx, cy + 11f * s, cx, cy + 18f * s, iconPaint)
 
         // 5. 左右两组优雅对称声学能量声浪 (来自 2-A，具备呼吸动效)
-        val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color
-            style = Paint.Style.STROKE
-            strokeWidth = maxOf(dp(1.2f), 2.2f * s)
-            strokeCap = Paint.Cap.ROUND
-            alpha = 165 // 65% opacity
-        }
+        wavePaint.color = color
+        wavePaint.strokeWidth = maxOf(dp(1.2f), 2.2f * s)
+        wavePaint.alpha = 165 // 65% opacity
         val wavePulse = if (state == 1 || state == 2) dp(1.2f) * sin(breathPhase * Math.PI.toFloat()) else 0f
-        val leftWaveRect = RectF(
-            cx - 20f * s - wavePulse,
-            cy - 7f * s,
-            cx - 12f * s - wavePulse,
-            cy + 7f * s
-        )
-        canvas.drawArc(leftWaveRect, 135f, 90f, false, wavePaint)
+        tmpRect2.set(cx - 20f * s - wavePulse, cy - 7f * s, cx - 12f * s - wavePulse, cy + 7f * s)
+        canvas.drawArc(tmpRect2, 135f, 90f, false, wavePaint)
 
-        val rightWaveRect = RectF(
-            cx + 12f * s + wavePulse,
-            cy - 7f * s,
-            cx + 20f * s + wavePulse,
-            cy + 7f * s
-        )
-        canvas.drawArc(rightWaveRect, -45f, 90f, false, wavePaint)
+        tmpRect2.set(cx + 12f * s + wavePulse, cy - 7f * s, cx + 20f * s + wavePulse, cy + 7f * s)
+        canvas.drawArc(tmpRect2, -45f, 90f, false, wavePaint)
     }
 
     /**
@@ -746,30 +727,16 @@ class FloatingTalkView(context: Context) : View(context) {
         drawSoftShadow(canvas, rect, curR, if (isDarkTheme) 0x55000000 else 0x18000000)
 
         // (2) 单层微晶磨砂底座
-        val bgShader = LinearGradient(
-            0f, rect.top, 0f, rect.bottom,
-            if (isDarkTheme) intArrayOf(DARK_BG_START, DARK_BG_END)
-            else intArrayOf(LIGHT_BG_START, LIGHT_BG_END),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        fillPaint.shader = bgShader
+        fillPaint.shader = getGlassBgShader(rect.top, rect.bottom)
         canvas.drawRoundRect(rect, curR, curR, fillPaint)
         fillPaint.shader = null
 
         // (3) 外框钛金高光边框
-        val strokeShader = LinearGradient(
-            0f, rect.top, 0f, rect.bottom,
-            if (isDarkTheme) intArrayOf(DARK_STROKE_TOP, DARK_STROKE_BOT)
-            else intArrayOf(LIGHT_STROKE_TOP, LIGHT_STROKE_BOT),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        strokePaint.shader = strokeShader
+        strokePaint.shader = getGlassStrokeShader(rect.top, rect.bottom)
         strokePaint.strokeWidth = dp(1.0f)
         val inset = dp(0.5f)
-        val strokeRect = RectF(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset)
-        canvas.drawRoundRect(strokeRect, curR - inset, curR - inset, strokePaint)
+        tmpRect2.set(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset)
+        canvas.drawRoundRect(tmpRect2, curR - inset, curR - inset, strokePaint)
         strokePaint.shader = null
 
         // (4) 麦克风图标沿轨迹平滑滑移动画
@@ -825,16 +792,7 @@ class FloatingTalkView(context: Context) : View(context) {
             textPaint.alpha = alphaInt
             textPaint.textSize = dp(11.2f)
             val displaySnippet = phraseSnippet.trimEnd('。', '！', '!', '？', '?', '；', ';', '，', ',')
-            val maxTextW = dp(82f)
-            val measuredSnippet = if (textPaint.measureText(displaySnippet) > maxTextW) {
-                var trimmed = displaySnippet
-                while (trimmed.isNotEmpty() && textPaint.measureText("$trimmed...") > maxTextW) {
-                    trimmed = trimmed.dropLast(1)
-                }
-                "$trimmed..."
-            } else {
-                displaySnippet
-            }
+            val measuredSnippet = ellipsize(displaySnippet, dp(82f))
             canvas.drawText(measuredSnippet, chipLeft + dp(25f), micCy + dp(3.6f), textPaint)
 
             // 换一句按钮
@@ -892,29 +850,16 @@ class FloatingTalkView(context: Context) : View(context) {
         val h = rect.height()
 
         // 1. 单层微晶磨砂底座
-        val bgShader = LinearGradient(
-            0f, 0f, 0f, h,
-            if (isDarkTheme) intArrayOf(DARK_BG_START, DARK_BG_END)
-            else intArrayOf(LIGHT_BG_START, LIGHT_BG_END),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        fillPaint.shader = bgShader
+        fillPaint.shader = getGlassBgShader(0f, h)
         canvas.drawRoundRect(rect, r, r, fillPaint)
         fillPaint.shader = null
 
         // 2. 外框钛金高光边框 (1.0dp)
-        val strokeShader = LinearGradient(
-            0f, 0f, 0f, h,
-            if (isDarkTheme) intArrayOf(DARK_STROKE_TOP, DARK_STROKE_BOT)
-            else intArrayOf(LIGHT_STROKE_TOP, LIGHT_STROKE_BOT),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        strokePaint.shader = strokeShader
+        strokePaint.shader = getGlassStrokeShader(0f, h)
         strokePaint.strokeWidth = dp(1.0f)
         val inset = dp(0.5f)
-        canvas.drawRoundRect(RectF(inset, inset, w - inset, h - inset), r - inset, r - inset, strokePaint)
+        tmpRect2.set(inset, inset, w - inset, h - inset)
+        canvas.drawRoundRect(tmpRect2, r - inset, r - inset, strokePaint)
         strokePaint.shader = null
 
         // --------------------------------------------------------------
@@ -969,18 +914,7 @@ class FloatingTalkView(context: Context) : View(context) {
         val displaySnippet = phraseSnippet.ifEmpty { "文明行车" }
         textPaint.color = if (isDarkTheme) DARK_TEXT else LIGHT_TEXT
         textPaint.textSize = dp(12.0f)
-
-        val maxTextW = dp(82f)
-        val measuredSnippet = if (textPaint.measureText(displaySnippet) > maxTextW) {
-            var trimmed = displaySnippet
-            while (trimmed.isNotEmpty() && textPaint.measureText("$trimmed...") > maxTextW) {
-                trimmed = trimmed.dropLast(1)
-            }
-            "$trimmed..."
-        } else {
-            displaySnippet
-        }
-        canvas.drawText(measuredSnippet, phraseTextX, hornCy - dp(3.2f), textPaint)
+        canvas.drawText(ellipsize(displaySnippet, dp(82f)), phraseTextX, hornCy - dp(3.2f), textPaint)
 
         subTextPaint.color = if (isDarkTheme) 0xFF38BDF8.toInt() else 0xFF0284C7.toInt()
         subTextPaint.textSize = dp(9.0f)
@@ -1014,29 +948,16 @@ class FloatingTalkView(context: Context) : View(context) {
         val h = rect.height()
 
         // 1. 微晶磨砂底座 (与待命态保持相同的雅致温润底质，坚决不使用大面积违和大红底)
-        val bgShader = LinearGradient(
-            0f, 0f, 0f, h,
-            if (isDarkTheme) intArrayOf(DARK_BG_START, DARK_BG_END)
-            else intArrayOf(LIGHT_BG_START, LIGHT_BG_END),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        fillPaint.shader = bgShader
+        fillPaint.shader = getGlassBgShader(0f, h)
         canvas.drawRoundRect(rect, r, r, fillPaint)
         fillPaint.shader = null
 
         // 2. 录音态专属：外圈呼吸式珊瑚红柔光环境描边 (1.2dp)
-        val strokeShader = LinearGradient(
-            0f, 0f, w, 0f,
-            if (isDarkTheme) intArrayOf(0x99E11D48.toInt(), 0x4DE11D48.toInt())
-            else intArrayOf(0x80E11D48.toInt(), 0x33E11D48.toInt()),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        strokePaint.shader = strokeShader
+        strokePaint.shader = getActiveCapsuleStrokeShader(w, isRecording = true)
         strokePaint.strokeWidth = dp(1.2f)
         val inset = dp(0.6f)
-        canvas.drawRoundRect(RectF(inset, inset, w - inset, h - inset), r - inset, r - inset, strokePaint)
+        tmpRect2.set(inset, inset, w - inset, h - inset)
+        canvas.drawRoundRect(tmpRect2, r - inset, r - inset, strokePaint)
         strokePaint.shader = null
 
         // 3. 左侧焦点：能量珊瑚红圆形徽章 (cx = 23dp, r = 15dp) + 发光 2-AC 麦克风
@@ -1051,13 +972,7 @@ class FloatingTalkView(context: Context) : View(context) {
         canvas.drawCircle(micCx, micCy, pulseR, accentPaint)
 
         // 3b. 徽章本体：珊瑚红渐变圆盘
-        val micBadgeShader = LinearGradient(
-            micCx - badgeR, micCy - badgeR, micCx + badgeR, micCy + badgeR,
-            intArrayOf(0xFFF43F5E.toInt(), 0xFFE11D48.toInt()),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        accentPaint.shader = micBadgeShader
+        accentPaint.shader = getBadgeShader(micCx, micCy, badgeR, isRecording = true)
         canvas.drawCircle(micCx, micCy, badgeR, accentPaint)
         accentPaint.shader = null
 
@@ -1131,29 +1046,16 @@ class FloatingTalkView(context: Context) : View(context) {
         val h = rect.height()
 
         // 1. 微晶磨砂底座 (保持一致的高级车规微晶玻璃质感)
-        val bgShader = LinearGradient(
-            0f, 0f, 0f, h,
-            if (isDarkTheme) intArrayOf(DARK_BG_START, DARK_BG_END)
-            else intArrayOf(LIGHT_BG_START, LIGHT_BG_END),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        fillPaint.shader = bgShader
+        fillPaint.shader = getGlassBgShader(0f, h)
         canvas.drawRoundRect(rect, r, r, fillPaint)
         fillPaint.shader = null
 
         // 2. 播报态：极光钴蓝环境呼吸描边
-        val strokeShader = LinearGradient(
-            0f, 0f, w, 0f,
-            if (isDarkTheme) intArrayOf(0x990284C7.toInt(), 0x4D0284C7.toInt())
-            else intArrayOf(0x800284C7.toInt(), 0x330284C7.toInt()),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        strokePaint.shader = strokeShader
+        strokePaint.shader = getActiveCapsuleStrokeShader(w, isRecording = false)
         strokePaint.strokeWidth = dp(1.2f)
         val inset = dp(0.6f)
-        canvas.drawRoundRect(RectF(inset, inset, w - inset, h - inset), r - inset, r - inset, strokePaint)
+        tmpRect2.set(inset, inset, w - inset, h - inset)
+        canvas.drawRoundRect(tmpRect2, r - inset, r - inset, strokePaint)
         strokePaint.shader = null
 
         // 3. 左侧焦点：极光青圆形徽章 (cx = 23dp, r = 15dp) + 发光喇叭
@@ -1166,13 +1068,7 @@ class FloatingTalkView(context: Context) : View(context) {
         canvas.drawCircle(hornCx, hornCy, badgeR + dp(2.5f), accentPaint)
 
         // 3b. 徽章本体：钴蓝青渐变圆盘
-        val hornBadgeShader = LinearGradient(
-            hornCx - badgeR, hornCy - badgeR, hornCx + badgeR, hornCy + badgeR,
-            intArrayOf(0xFF38BDF8.toInt(), 0xFF0284C7.toInt()),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        accentPaint.shader = hornBadgeShader
+        accentPaint.shader = getBadgeShader(hornCx, hornCy, badgeR, isRecording = false)
         canvas.drawCircle(hornCx, hornCy, badgeR, accentPaint)
         accentPaint.shader = null
 
@@ -1189,17 +1085,7 @@ class FloatingTalkView(context: Context) : View(context) {
         textPaint.color = if (isDarkTheme) DARK_TEXT else LIGHT_TEXT
         textPaint.textSize = dp(12.5f)
         val displaySnippet = "“${phraseSnippet.ifEmpty { "文明行车" }}”"
-        val maxTextW = w - textLeft - dp(40f)
-        val measuredSnippet = if (textPaint.measureText(displaySnippet) > maxTextW) {
-            var trimmed = displaySnippet
-            while (trimmed.isNotEmpty() && textPaint.measureText("$trimmed...") > maxTextW) {
-                trimmed = trimmed.dropLast(1)
-            }
-            "$trimmed..."
-        } else {
-            displaySnippet
-        }
-        canvas.drawText(measuredSnippet, textLeft, hornCy + dp(10.5f), textPaint)
+        canvas.drawText(ellipsize(displaySnippet, w - textLeft - dp(40f)), textLeft, hornCy + dp(10.5f), textPaint)
 
         // 5. 右侧关闭微按钮
         val closeCx = w - dp(20f)
@@ -1242,11 +1128,12 @@ class FloatingTalkView(context: Context) : View(context) {
 
         accentPaint.color = color
         for (i in 0 until 5) {
-            val flutter = if (isRec) dp(1.2f) * sin(breathPhase * 6.28f + i * 1.2f).toFloat() else 0f
+            val flutter = if (isRec) dp(1.2f) * sin(breathPhase * 6.28f + i * 1.2f) else 0f
             val h = (if (isRec) baseH[i] + maxH * factors[i] * ratio + flutter else baseH[i]).coerceAtLeast(dp(2.5f))
             val bx = left + i * (barW + gap)
+            tmpRect2.set(bx, centerY - h / 2f, bx + barW, centerY + h / 2f)
             canvas.drawRoundRect(
-                RectF(bx, centerY - h / 2f, bx + barW, centerY + h / 2f),
+                tmpRect2,
                 barW / 2f, barW / 2f,
                 accentPaint
             )
@@ -1257,32 +1144,23 @@ class FloatingTalkView(context: Context) : View(context) {
      * 右上角微型【✕】收拢按钮
      */
     private fun drawCloseButton(canvas: Canvas, cx: Float, cy: Float, isPressed: Boolean) {
-        val r = dp(11f)
-        val bgCol = if (isPressed) {
-            if (isDarkTheme) 0xFF2D3E54.toInt() else 0xFFCBD5E1.toInt()
-        } else {
-            if (isDarkTheme) 0xFF1E2B3A.toInt() else 0xFFE2E8F0.toInt()
+        drawRoundButton(canvas, cx, cy, isPressed) {
+            iconPaint.color = if (isDarkTheme) DARK_TEXT_SEC else 0xFF64748B.toInt()
+            iconPaint.strokeWidth = dp(1.3f)
+            val d = dp(3.5f)
+            canvas.drawLine(cx - d, cy - d, cx + d, cy + d, iconPaint)
+            canvas.drawLine(cx + d, cy - d, cx - d, cy + d, iconPaint)
         }
-        fillPaint.color = bgCol
-        canvas.drawCircle(cx, cy, r, fillPaint)
-
-        iconPaint.color = if (isDarkTheme) DARK_TEXT_SEC else 0xFF64748B.toInt()
-        iconPaint.strokeWidth = dp(1.3f)
-        val d = dp(3.5f)
-        canvas.drawLine(cx - d, cy - d, cx + d, cy + d, iconPaint)
-        canvas.drawLine(cx + d, cy - d, cx - d, cy + d, iconPaint)
     }
 
     /**
      * 车规矢量声波喇叭徽标
      */
     private fun drawBroadcastHorn(canvas: Canvas, cx: Float, cy: Float, color: Int, scale: Float) {
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            this.color = color
-        }
+        hornFillPaint.color = color
         val s = dp(4.8f) * scale
-        val path = Path().apply {
+        val path = tmpPath.apply {
+            reset()
             moveTo(cx - s * 0.65f, cy - s * 0.35f)
             lineTo(cx - s * 0.20f, cy - s * 0.35f)
             lineTo(cx + s * 0.40f, cy - s * 0.75f)
@@ -1291,25 +1169,30 @@ class FloatingTalkView(context: Context) : View(context) {
             lineTo(cx - s * 0.65f, cy + s * 0.35f)
             close()
         }
-        canvas.drawPath(path, p)
+        canvas.drawPath(path, hornFillPaint)
 
         iconPaint.color = color
         iconPaint.strokeWidth = dp(1.3f) * scale
-        val waveR1 = RectF(cx + s * 0.25f, cy - s * 0.48f, cx + s * 0.90f, cy + s * 0.48f)
-        canvas.drawArc(waveR1, -38f, 76f, false, iconPaint)
+        tmpRect2.set(cx + s * 0.25f, cy - s * 0.48f, cx + s * 0.90f, cy + s * 0.48f)
+        canvas.drawArc(tmpRect2, -38f, 76f, false, iconPaint)
     }
 
     /**
      * 中央光学微光分割线
      */
     private fun drawOpticalDivider(canvas: Canvas, x: Float, top: Float, bottom: Float) {
-        val divShader = LinearGradient(
+        val key = (if (isDarkTheme) 1L else 0L) or
+            (x.toBits().toLong() shl 1) xor (top.toBits().toLong() shl 20) xor (bottom.toBits().toLong() shl 40)
+        val divShader = cachedDividerShader?.takeIf { cachedDividerKey == key } ?: LinearGradient(
             x, top, x, bottom,
             if (isDarkTheme) intArrayOf(0x00FFFFFF, 0x33FFFFFF, 0x00FFFFFF)
             else intArrayOf(0x00CBD5E1, 0xFFCBD5E1.toInt(), 0x00CBD5E1),
             null,
             Shader.TileMode.CLAMP
-        )
+        ).also {
+            cachedDividerKey = key
+            cachedDividerShader = it
+        }
         strokePaint.shader = divShader
         strokePaint.strokeWidth = dp(1f)
         canvas.drawLine(x, top, x, bottom, strokePaint)
@@ -1320,14 +1203,13 @@ class FloatingTalkView(context: Context) : View(context) {
      * 柔化景深微阴影
      */
     private fun drawSoftShadow(canvas: Canvas, rect: RectF, r: Float, shadowBaseColor: Int) {
-        val passPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        passPaint.color = (shadowBaseColor and 0x00FFFFFF) or 0x14000000
-        val r1 = RectF(rect.left - dp(1f), rect.top + dp(2f), rect.right + dp(1f), rect.bottom + dp(4.5f))
-        canvas.drawRoundRect(r1, r + dp(1f), r + dp(1f), passPaint)
+        shadowPaint.color = (shadowBaseColor and 0x00FFFFFF) or 0x14000000
+        tmpRect2.set(rect.left - dp(1f), rect.top + dp(2f), rect.right + dp(1f), rect.bottom + dp(4.5f))
+        canvas.drawRoundRect(tmpRect2, r + dp(1f), r + dp(1f), shadowPaint)
 
-        passPaint.color = (shadowBaseColor and 0x00FFFFFF) or 0x20000000
-        val r2 = RectF(rect.left, rect.top + dp(1f), rect.right, rect.bottom + dp(2f))
-        canvas.drawRoundRect(r2, r, r, passPaint)
+        shadowPaint.color = (shadowBaseColor and 0x00FFFFFF) or 0x20000000
+        tmpRect2.set(rect.left, rect.top + dp(1f), rect.right, rect.bottom + dp(2f))
+        canvas.drawRoundRect(tmpRect2, r, r, shadowPaint)
     }
 
     // ------------------------------------------------------------------
@@ -1563,7 +1445,6 @@ class FloatingTalkView(context: Context) : View(context) {
             interpolator = DecelerateInterpolator(2.0f)
             addUpdateListener {
                 morphProgress = it.animatedValue as Float
-                Log.d("Holler/Floating", "morphProgress updated: $morphProgress")
                 invalidate()
             }
             addListener(object : AnimatorListenerAdapter() {
@@ -1620,11 +1501,6 @@ class FloatingTalkView(context: Context) : View(context) {
             })
             start()
         }
-    }
-
-    /** 兼容调用 */
-    fun dockToTop() {
-        collapseToDock()
     }
 
     private fun scheduleAutoCollapseTimer() {

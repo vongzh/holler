@@ -269,18 +269,6 @@ object AudioRouteResolver {
     fun usageName(usage: Int): String =
         CANDIDATE_USAGES.firstOrNull { it.first == usage }?.second ?: usage.toString()
 
-    fun nameOf(usage: Int): String = when (usage) {
-        AudioAttributes.USAGE_ASSISTANCE_SONIFICATION -> "ASSIST_SONIFICATION"
-        USAGE_SAFETY -> "SAFETY"
-        USAGE_ANNOUNCEMENT -> "ANNOUNCEMENT"
-        USAGE_EMERGENCY -> "EMERGENCY"
-        USAGE_VEHICLE_STATUS -> "VEHICLE_STATUS"
-        AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE -> "ASSIST_NAV"
-        AudioAttributes.USAGE_UNKNOWN -> "UNKNOWN"
-        AudioAttributes.USAGE_MEDIA -> "MEDIA"
-        else -> usageName(usage)
-    }
-
     /**
      * 定位车外扬声器。
      *
@@ -302,7 +290,7 @@ object AudioRouteResolver {
             outputs.firstOrNull { it.id == preferredDeviceId }?.let { dev ->
                 val u = preferredUsage ?: defaultUsage()
                 Log.i(TAG, "使用手动指定设备: ${describe(dev)}")
-                return RouteInfo(dev, u, nameOf(u), "manual-pick", cfg, outputs, inputs)
+                return RouteInfo(dev, u, usageName(u), "manual-pick", cfg, outputs, inputs)
             }
             Log.w(TAG, "手动指定的设备 id=$preferredDeviceId 不在输出列表中，回退自动探测")
         }
@@ -312,7 +300,7 @@ object AudioRouteResolver {
         if (external != null) {
             val u = preferredUsage ?: defaultUsage()
             Log.i(TAG, "命中车外设备(名称匹配): ${describe(external)}")
-            return RouteInfo(external, u, nameOf(u), "device-name", cfg, outputs, inputs)
+            return RouteInfo(external, u, usageName(u), "device-name", cfg, outputs, inputs)
         }
 
         // 路径 2：配置里有线索但设备枚举不到（常见于需要提权）
@@ -323,12 +311,12 @@ object AudioRouteResolver {
             if (extCfg != null) {
                 Log.i(TAG, "配置中命中车外设备: $extCfg（但无法直接寻址，需 usage 路由）")
                 val u = preferredUsage ?: defaultUsage()
-                return RouteInfo(null, u, nameOf(u), "config-only", cfg, outputs, inputs)
+                return RouteInfo(null, u, usageName(u), "config-only", cfg, outputs, inputs)
             }
         }
 
         val u = preferredUsage ?: defaultUsage()
         Log.w(TAG, "未自动识别车外扬声器，可用输出设备: $described")
-        return RouteInfo(null, u, nameOf(u), "fallback", cfg, outputs, inputs)
+        return RouteInfo(null, u, usageName(u), "fallback", cfg, outputs, inputs)
     }
 }

@@ -56,7 +56,6 @@ object UsageSweeper {
      * @return 每个 usage 的结果列表
      */
     suspend fun sweep(
-        @Suppress("UNUSED_PARAMETER") context: Context,
         onProgress: (index: Int, total: Int, result: Result) -> Unit = { _, _, _ -> },
     ): List<Result> = withContext(Dispatchers.IO) {
         val list = AudioRouteResolver.CANDIDATE_USAGES
@@ -74,14 +73,16 @@ object UsageSweeper {
             Log.i(TAG, "usage=$usage($name) created=${r.created} played=${r.played} " +
                 "device=${r.routedDevice} err=${r.error}")
 
-            onProgress(idx, list.size, r)
+            withContext(Dispatchers.Main) {
+                onProgress(idx, list.size, r)
+            }
             delay(320)   // 留间隔，避免声音糊在一起
         }
         out
     }
 
     /** 用单个 usage 播一段 PCM，返回结果（异常一律捕获，不让进程崩）。 */
-    private fun playOne(usage: Int, name: String, pcm: ByteArray): Result {
+    private suspend fun playOne(usage: Int, name: String, pcm: ByteArray): Result {
         var track: AudioTrack? = null
         return try {
             // 系统 usage（1000~1003）不能走 setUsage()，统一由 applyUsage 分发
@@ -140,7 +141,7 @@ object UsageSweeper {
                     }.getOrDefault("-")
                 }
                 if (track.playbackHeadPosition >= totalFrames) break
-                Thread.sleep(30)
+                delay(30)
             }
             if (routed == "-") {
                 routed = runCatching {

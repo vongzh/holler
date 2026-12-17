@@ -117,7 +117,7 @@ fun CountdownRing(
 
         if (active && showText) {
             val remaining = kotlin.math.ceil((maxSeconds - elapsedSeconds).toDouble())
-                .toInt().coerceIn(0, maxSeconds)
+                .toInt().coerceIn(0, maxSeconds.toInt())
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     "$remaining",
